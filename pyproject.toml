@@ -4,12 +4,15 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "core-seft",
+    "fastapi==0.165.0",
     "pydantic==2.14.4",
     "pydantic-settings==2.16.3",
+    "uvicorn[standard]==0.55.0",
 ]
 
 [dependency-groups]
 dev = [
+    "httpx2==2.16.2",
     "mypy==2.4.1",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
@@ -37,7 +40,7 @@ files = ["app"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["core_seft.*"]
+module = ["core_seft.*", "seft.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
