@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from app.schemas.api import Entity, Language, Question, Status, Turn
+from app.schemas.api import AnalysisOptions, Entity, Language, LlmOpinion, Question, Status, Turn
 
 
 class SessionData(BaseModel):
@@ -15,12 +15,15 @@ class SessionData(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     entity: Entity
     language: Language
+    options: AnalysisOptions = AnalysisOptions()
     status: Status = "preparing"
     seft_result: dict[str, Any] | None = None  # latest SEFT output, answers applied
     answers: dict[str, str] = {}  # question_id -> option_id
     answered_questions: dict[str, Question] = {}  # kept so answers can be changed
-    diagnosed: bool = False
     turns: list[Turn] = []
+    llm_opinion: LlmOpinion | None = None  # rewritten after every follow-up
+    llm_opinion_error: str | None = None
+    error: str | None = None
 
 
 class InMemorySessionStore:

@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 
-from app.api.deps import CurrentSession, Seft, Store
-from app.schemas.api import FollowUpAnswer, FollowUpResponse
+from app.api.deps import AppSettings, CurrentSession, Llm, Seft, Store
+from app.schemas.api import FollowUpRequest, FollowUpResponse
 from app.services import session_service
 
 router = APIRouter()
@@ -9,6 +9,11 @@ router = APIRouter()
 
 @router.post("/sessions/{session_id}/follow-ups")
 async def follow_up(
-    body: FollowUpAnswer, session: CurrentSession, store: Store, seft: Seft
+    body: FollowUpRequest,
+    session: CurrentSession,
+    store: Store,
+    seft: Seft,
+    providers: Llm,
+    settings: AppSettings,
 ) -> FollowUpResponse:
-    return await session_service.follow_up(session, body, store, seft)
+    return await session_service.follow_up(session, body, store, seft, providers, settings)

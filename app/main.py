@@ -10,20 +10,34 @@ from app.api.deps import require_api_key
 from app.api.errors import register_error_handlers
 from app.api.routes import diagnose, follow_ups, health, sessions
 from app.config import Settings, get_settings
+from app.services.download_service import DownloadService
+from app.services.llm_providers import LlmProviders
+from app.services.opinion_service import OpinionService
 from app.services.seft_service import SeftService
 from app.sessions.store import InMemorySessionStore
 
 
-def create_app(settings: Settings | None = None, seft: SeftService | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    seft: SeftService | None = None,
+    llm: LlmProviders | None = None,
+) -> FastAPI:
     settings = settings or get_settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Runs once at startup; the code after yield runs at shutdown
         app.state.seft = seft or SeftService(settings)
+        app.state.llm = llm or LlmProviders(settings)
+        app.state.downloads = DownloadService(app.state.seft, settings.download_retry_after_s)
+        app.state.opinions = OpinionService(app.state.seft, settings)
         yield
+        app.state.opinions.close()
+        app.state.downloads.close()
         if seft is None:
             app.state.seft.close()
+        if llm is None:
+            await app.state.llm.close()
 
     app = FastAPI(title="Ask CoRE Stack", lifespan=lifespan)
     app.state.settings = settings

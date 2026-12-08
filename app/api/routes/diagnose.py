@@ -1,12 +1,18 @@
 from fastapi import APIRouter
 
-from app.api.deps import CurrentSession, Store
-from app.schemas.api import DiagnoseResponse
+from app.api.deps import AppSettings, CurrentSession, Llm, Store
+from app.schemas.api import DiagnoseRequest, DiagnoseResponse
 from app.services import session_service
 
 router = APIRouter()
 
 
 @router.post("/sessions/{session_id}/diagnose")
-async def diagnose(session: CurrentSession, store: Store) -> DiagnoseResponse:
-    return await session_service.diagnose(session, store)
+async def diagnose(
+    session: CurrentSession,
+    store: Store,
+    providers: Llm,
+    settings: AppSettings,
+    body: DiagnoseRequest,  # required: every call answers one question
+) -> DiagnoseResponse:
+    return await session_service.diagnose(session, body, store, providers, settings)

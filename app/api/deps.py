@@ -6,8 +6,26 @@ from typing import Annotated
 from fastapi import Depends, Header, Request
 
 from app.api.errors import AppError
+from app.config import Settings
+from app.services.download_service import DownloadService
+from app.services.llm_providers import LlmProviders
+from app.services.opinion_service import OpinionService
 from app.services.seft_service import SeftService
 from app.sessions.store import InMemorySessionStore, SessionData
+
+
+def get_llm_providers(request: Request) -> LlmProviders:
+    providers: LlmProviders = request.app.state.llm
+    return providers
+
+
+def get_app_settings(request: Request) -> Settings:
+    settings: Settings = request.app.state.settings
+    return settings
+
+
+Llm = Annotated[LlmProviders, Depends(get_llm_providers)]
+AppSettings = Annotated[Settings, Depends(get_app_settings)]
 
 
 def require_api_key(request: Request, x_api_key: Annotated[str | None, Header()] = None) -> None:
@@ -35,9 +53,21 @@ def get_seft(request: Request) -> SeftService:
     return seft
 
 
+def get_downloads(request: Request) -> DownloadService:
+    downloads: DownloadService = request.app.state.downloads
+    return downloads
+
+
+def get_opinions(request: Request) -> OpinionService:
+    opinions: OpinionService = request.app.state.opinions
+    return opinions
+
+
 UserId = Annotated[str, Depends(require_user_id)]
 Store = Annotated[InMemorySessionStore, Depends(get_store)]
 Seft = Annotated[SeftService, Depends(get_seft)]
+Downloads = Annotated[DownloadService, Depends(get_downloads)]
+Opinions = Annotated[OpinionService, Depends(get_opinions)]
 
 
 async def get_session(session_id: str, user_id: UserId, store: Store) -> SessionData:

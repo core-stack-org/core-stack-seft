@@ -1,0 +1,231 @@
+"""/diagnose (questions to the LLM) with fake LLM providers; no network calls."""
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from test_api import HEADERS, PATTERN, WATERBODY, FakeSeft, create
+
+from app.config import Settings
+from app.main import create_app
+from app.schemas.api import ChatAnswer
+from app.services.llm_providers import LlmProviders
+from app.services.llm_service import Message
+
+GOOD = ChatAnswer(
+    answer="Wells are pumped faster than they refill.", pattern_ids=[PATTERN], in_scope=True
+)
+
+
+class FakeLlm:
+    def __init__(self, provider: str) -> None:
+        self.provider = provider
+        self.model = f"{provider}-test-model"
+        self.replies: list[ChatAnswer | ValueError] = []
+        self.calls: list[tuple[str, list[Message]]] = []  # (system, messages) per call
+
+    async def structured(
+        self, system: str, messages: list[Message], output: Any, max_tokens: int
+    ) -> Any:
+        self.calls.append((system, messages))
+        reply = self.replies.pop(0) if self.replies else GOOD
+        if isinstance(reply, ValueError):
+            raise reply
+        return reply
+
+    async def close(self) -> None:
+        pass
+
+
+def providers(**llms: FakeLlm) -> LlmProviders:
+    """The real registry (default "gemini", no keys) holding fakes instead of API clients."""
+    registry = LlmProviders(Settings(_env_file=None))
+    registry._all = dict(llms)
+    return registry
+
+
+@pytest.fixture
+def gemini() -> FakeLlm:
+    return FakeLlm("gemini")
+
+
+@pytest.fixture
+def claude() -> FakeLlm:
+    return FakeLlm("claude")
+
+
+def make_client(**llms: FakeLlm) -> TestClient:
+    settings = Settings(_env_file=None, ask_platform_keys=["test-key"])
+    return TestClient(create_app(settings, seft=FakeSeft(), llm=providers(**llms)))  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def client(gemini: FakeLlm, claude: FakeLlm) -> Iterator[TestClient]:
+    with make_client(gemini=gemini, claude=claude) as test_client:
+        yield test_client
+
+
+def ask(client: TestClient, url: str, question: str = "Why is water short?", **body: Any) -> Any:
+    return client.post(f"{url}/diagnose", json={"question": question, **body}, headers=HEADERS)
+
+
+def session_url(client: TestClient, entity: dict[str, Any] | None = None) -> str:
+    created = create(client, entity=entity) if entity else create(client)
+    return f"/v1/sessions/{created['session_id']}"
+
+
+def test_question_gets_a_reply(client: TestClient, gemini: FakeLlm) -> None:
+    url = session_url(client)
+    body = ask(client, url).json()
+
+    assert body["session_id"] == url.rsplit("/", 1)[1]
+    assert body["reply"] == {
+        "turn_index": 1,
+        "question": "Why is water short?",
+        "answer": GOOD.answer,
+        "pattern_ids": [PATTERN],
+        "in_scope": True,
+    }
+    assert len(gemini.calls) == 1
+
+
+def test_question_is_required(client: TestClient) -> None:
+    url = session_url(client)
+    missing = client.post(f"{url}/diagnose", json={}, headers=HEADERS)
+    empty = ask(client, url, question="")
+
+    assert missing.json()["error"]["code"] == "validation_error"
+    assert empty.json()["error"]["code"] == "validation_error"
+
+
+def test_both_turns_are_saved_with_the_model(client: TestClient) -> None:
+    url = session_url(client)
+    ask(client, url)
+    turns = client.get(url, headers=HEADERS).json()["turns"]
+
+    assert [(t["role"], t["text"]) for t in turns] == [
+        ("user", "Why is water short?"),
+        ("assistant", GOOD.answer),
+    ]
+    assert turns[1]["provider"] == "gemini"
+    assert turns[1]["model"] == "gemini-test-model"
+    assert turns[1]["prompt"] is not None
+
+
+def test_last_four_pairs_are_sent(client: TestClient, gemini: FakeLlm) -> None:
+    url = session_url(client)
+    for n in range(1, 7):
+        reply = ask(client, url, question=f"Q{n}").json()["reply"]
+    _, messages = gemini.calls[-1]
+
+    assert reply["turn_index"] == 6
+    # Q2..Q5 with their answers (4 pairs), then the new question Q6
+    assert [text for role, text in messages if role == "user"] == ["Q2", "Q3", "Q4", "Q5", "Q6"]
+    assert [role for role, _ in messages] == ["user", "assistant"] * 4 + ["user"]
+
+
+def test_seft_output_is_compact_json_in_the_system_prompt(
+    client: TestClient, gemini: FakeLlm
+) -> None:
+    ask(client, session_url(client))
+    system, _ = gemini.calls[0]
+    seft_json = system.split("SEFT output:\n", 1)[1]
+
+    assert PATTERN in seft_json
+    assert '", "' not in seft_json and '": ' not in seft_json
+    assert "{language}" not in system and "English" in system
+
+
+def test_provider_flag_picks_the_model(
+    client: TestClient, gemini: FakeLlm, claude: FakeLlm
+) -> None:
+    url = session_url(client)
+    ask(client, url)
+    ask(client, url, provider="claude")
+    turns = client.get(url, headers=HEADERS).json()["turns"]
+
+    assert (len(gemini.calls), len(claude.calls)) == (1, 1)
+    assert [t["provider"] for t in turns if t["role"] == "assistant"] == ["gemini", "claude"]
+    # Claude still sees the question Gemini answered
+    assert claude.calls[0][1][0] == ("user", "Why is water short?")
+
+
+def test_unconfigured_provider_is_refused() -> None:
+    with make_client(gemini=FakeLlm("gemini")) as client:
+        response = ask(client, session_url(client), provider="claude")
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "provider_unavailable"
+
+
+def test_only_micro_watersheds_for_now(client: TestClient) -> None:
+    response = ask(client, session_url(client, WATERBODY))
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "not_supported"
+
+
+def test_unknown_pattern_ids_are_dropped(client: TestClient, gemini: FakeLlm) -> None:
+    gemini.replies = [
+        ChatAnswer(answer="...", pattern_ids=["made.up", PATTERN, PATTERN], in_scope=True)
+    ]
+    reply = ask(client, session_url(client)).json()["reply"]
+
+    assert reply["pattern_ids"] == [PATTERN]
+
+
+def test_out_of_scope_reply_has_no_patterns(client: TestClient, gemini: FakeLlm) -> None:
+    gemini.replies = [
+        ChatAnswer(answer="SEFT doesn't cover that.", pattern_ids=[PATTERN], in_scope=False)
+    ]
+    reply = ask(client, session_url(client), question="Will it rain tomorrow?").json()["reply"]
+
+    assert reply["in_scope"] is False
+    assert reply["pattern_ids"] == []
+
+
+def test_bad_reply_is_retried_with_the_reason(client: TestClient, gemini: FakeLlm) -> None:
+    gemini.replies = [ValueError("answer too long")]
+    reply = ask(client, session_url(client)).json()["reply"]
+    _, retry_messages = gemini.calls[1]
+
+    assert reply["answer"] == GOOD.answer
+    assert "answer too long" in retry_messages[-1][1]
+
+
+def test_two_bad_replies_give_llm_error_and_save_nothing(
+    client: TestClient, gemini: FakeLlm
+) -> None:
+    gemini.replies = [ValueError("bad"), ValueError("bad")]
+    url = session_url(client)
+    response = ask(client, url)
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "llm_error"
+    assert client.get(url, headers=HEADERS).json()["turns"] == []
+
+
+def test_follow_up_keeps_turns_and_next_question_sees_new_answers(
+    client: TestClient, gemini: FakeLlm
+) -> None:
+    url = session_url(client)
+    ask(client, url)
+    answer = {"question_id": "gw_well_depth", "option_id": "yes"}
+    client.post(f"{url}/follow-ups", json={"answers": [answer]}, headers=HEADERS)
+    ask(client, url, question="And now?")
+    system, messages = gemini.calls[1]
+
+    assert len(messages) == 3  # the first pair, then the new question
+    assert '"answer":"Yes"' in system  # the follow-up answer, as text, in the SEFT output
+
+
+def test_commons_connect_only_when_asked(client: TestClient, gemini: FakeLlm) -> None:
+    url = session_url(client)
+    ask(client, url)
+    ask(client, url, include_commons_connect=True)
+
+    first, second = (system.split("SEFT output:\n", 1)[1] for system, _ in gemini.calls)
+
+    assert '"commons_connect"' not in first
+    assert '"commons_connect"' in second

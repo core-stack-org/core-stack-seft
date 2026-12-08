@@ -4,22 +4,29 @@ SEFT is slow, CPU-bound and synchronous, so it runs in separate processes.
 """
 
 import asyncio
+import gzip
 import json
 import logging
 import multiprocessing
+import re
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from core_seft import CacheMiss, Session, UnknownEntity
-from seft.assess import band
+from seft.util import slug
 
 from app.api.errors import AppError
 from app.config import Settings
 from app.schemas.api import (
-    DiagnoseResponse,
+    Analysis,
+    AnalysisOptions,
+    BlockAnalysis,
+    BlockPatterns,
+    CommonsConnectQuestion,
     Entity,
     Intervention,
+    MwsDetails,
     Option,
     Pattern,
     PatternChange,
@@ -27,6 +34,10 @@ from app.schemas.api import (
     Scheme,
     StressGroup,
     Versions,
+    VillageDetails,
+    VillageMws,
+    VillageStress,
+    WaterbodyDetails,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,22 +59,225 @@ def _init_process(data_dir: str, api_key: str | None) -> None:
 
 def _run_analyse(entity: dict[str, str], answers: dict[str, str]) -> dict[str, Any]:
     assert _session is not None
-    result: dict[str, Any] = _session.analyse(
-        "mws",
-        state=entity["state"],
-        district=entity["district"],
-        tehsil=entity["block"],
-        uid=entity["mws_id"],
-        answers=answers or None,
-        fetch=False,
-        detail="summary",
-    ).to_dict()
-    # SEFT gives stress groups no band, so derive it with SEFT's own thresholds
-    questions = Path(_session.knowledge_dir) / "questions.json"
-    rules = json.loads(questions.read_text(encoding="utf-8"))["assessment"]
-    for group in result.get("observed_stresses", []):
-        group["band"] = band(group["posterior"], rules)
+    if entity["kind"] == "tehsil":
+        return _run_block(entity)
+    try:
+        result: dict[str, Any] = _session.analyse(
+            entity["kind"],
+            state=entity["state"],
+            district=entity["district"],
+            tehsil=entity["block"],
+            uid=entity["uid"],
+            answers=answers or None,
+            fetch=False,
+            detail="summary",
+        ).to_dict()
+    except UnknownEntity:
+        # SEFT finds villages only in downloaded blocks: "unknown" may mean "not downloaded"
+        if entity["kind"] == "village" and not _block_downloaded(entity):
+            raise CacheMiss(f"block {entity['block']} is not downloaded") from None
+        raise
     return result
+
+
+def _run_block(entity: dict[str, str]) -> dict[str, Any]:
+    """A whole block: SEFT's summary, or the stress -> MWS ids lists built from every MWS."""
+    assert _session is not None
+    where = {
+        "state": entity["state"],
+        "district": entity["district"],
+        "tehsil": entity["block"],
+        "fetch": False,
+    }
+    if entity["type"] == "patterns":
+        return block_patterns(_session.tehsil_entities("mws", **where))
+    result: dict[str, Any] = _session.analyse("tehsil", **where).to_dict()
+    return result
+
+
+def block_patterns(listing: dict[str, Any]) -> dict[str, Any]:
+    """For each stress, the block's MWSs where it is triggered. Only MWSs whose home is the
+    block count, as in SEFT's block summary; MWSs that only touch the block are left out."""
+    mws = [m for m in listing.get("entities") or [] if m.get("in_tehsil") == "home"]
+    stresses: dict[str, dict[str, Any]] = {}
+    for m in mws:
+        for stress in m.get("observed_stresses") or []:
+            if stress.get("status") != "triggered":
+                continue
+            entry = stresses.setdefault(
+                stress["id"], {"id": stress["id"], "label": stress.get("label"), "mws_ids": []}
+            )
+            entry["mws_ids"].append(str(m["uid"]))
+    rows = [s | {"n_mws": len(s["mws_ids"])} for s in stresses.values()]
+    return {
+        "kind": "tehsil",
+        "type": "patterns",
+        "state": listing.get("state"),
+        "district": listing.get("district"),
+        "tehsil": listing.get("tehsil"),
+        "n_mws": len(mws),
+        "stresses": sorted(rows, key=lambda r: (-r["n_mws"], r["id"])),
+        "library_version": listing.get("library_version"),
+        "knowledge_version": listing.get("knowledge_version"),
+    }
+
+
+def _block_downloaded(entity: dict[str, str]) -> bool:
+    assert _session is not None
+    status = _session.status(entity["state"], entity["district"])
+    return entity["block"] in status["mws"]["tehsils"]
+
+
+def _run_fetch(state: str, district: str, block: str, include: str | None) -> None:
+    assert _session is not None
+    _session.fetch_tehsils(state, district, [block], include=include)
+
+
+def _run_entity_data(entity: dict[str, str], result: dict[str, Any]) -> dict[str, Any]:
+    assert _session is not None
+    return entity_data(Path(_session.data_dir) / "raw", entity, result)
+
+
+# --- Cached CoRE Stack data for the LLM opinion (plain file reads, no SEFT logic) ---
+
+# Datasets with one row per village; every other dataset has one row per micro-watershed
+VILLAGE_DATASETS = ("antyodaya", "facilities_proximity", "livestock", "social_economic_indicator")
+# Repeated id and name fields, dropped from village rows to save tokens
+_VILLAGE_NOISE = {
+    "index",
+    "state_id",
+    "district_id",
+    "tehsil_id",
+    "state_name",
+    "district_name",
+    "tehsil_name",
+    "state_census_id",
+    "dist_census_id",
+    "tehsil_census_id",
+    "data_availability_status",
+}
+NOT_DOWNLOADED = "not_downloaded"
+NO_DATA = -9999  # CoRE Stack's "no data" value; sent to the LLM as null
+
+
+def _no_data_to_null(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _no_data_to_null(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_no_data_to_null(v) for v in value]
+    if isinstance(value, int | float) and not isinstance(value, bool) and value == NO_DATA:
+        return None
+    return value
+
+
+def _no_data_dict(data: dict[str, Any]) -> dict[str, Any]:
+    """A copy of `data` with every -9999 replaced by None."""
+    return {k: _no_data_to_null(v) for k, v in data.items()}
+
+
+def _block_dir(raw_root: Path, state: str, district: str, block: str) -> Path:
+    # SEFT's own cache layout
+    return raw_root / str(slug(state)) / str(slug(district)) / str(slug(block))
+
+
+def _rows(path: Path) -> list[dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    rows = data.get("rows") if isinstance(data, dict) else data
+    return [r for r in rows or [] if isinstance(r, dict)]
+
+
+def _row_mws(row: dict[str, Any]) -> str | None:
+    meta = row.get("metadata") or {}
+    uid = meta.get("uid") or meta.get("mws_id") or row.get("uid") or row.get("mws_uid")
+    return str(uid) if uid is not None else None
+
+
+def mws_rows(folder: Path, uid: str) -> dict[str, Any] | str:
+    """Every micro-watershed dataset's rows for one MWS, by dataset name."""
+    if not folder.is_dir():
+        return NOT_DOWNLOADED
+    out: dict[str, Any] = {}
+    for path in sorted(folder.glob("*.json")):
+        if path.stem in VILLAGE_DATASETS:
+            continue
+        mine = [r for r in _rows(path) if _row_mws(r) == uid]
+        if mine:
+            out[path.stem] = mine[0] if len(mine) == 1 else mine
+    return out
+
+
+def mws_village_ids(folder: Path, uid: str) -> list[str]:
+    path = folder / "mws_intersect_villages.json"
+    if not path.exists():
+        return []
+    for row in _rows(path):
+        if _row_mws(row) == uid:
+            ids = row.get("village_ids") or []
+            if isinstance(ids, str):  # stored as a JSON list in a string
+                ids = json.loads(ids)
+            return [str(i) for i in ids]
+    return []
+
+
+def village_rows(folder: Path, village_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """village_id -> {dataset name -> that village's row}."""
+    wanted = set(village_ids)
+    out: dict[str, dict[str, Any]] = {}
+    for name in VILLAGE_DATASETS:
+        path = folder / f"{name}.json"
+        if not path.exists():
+            continue
+        for row in _rows(path):
+            village_id = str(row.get("village_id"))
+            if village_id in wanted:
+                clean = {k: v for k, v in row.items() if k not in _VILLAGE_NOISE}
+                out.setdefault(village_id, {})[name] = clean
+    return out
+
+
+def waterbody_rows(folder: Path, waterbody_id: str) -> dict[str, Any] | str:
+    path = folder / "swb_layers.json.gz"
+    if not path.exists():
+        return NOT_DOWNLOADED
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        layers = json.load(f)
+
+    def find(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+        return next((r for r in rows if str(r.get("UID") or r.get("wb_id")) == waterbody_id), None)
+
+    return {
+        "waterbody": find(layers.get("waterbodies") or []),
+        "zone_of_influence": find(layers.get("zoi") or []),
+    }
+
+
+def entity_data(raw_root: Path, entity: dict[str, str], result: dict[str, Any]) -> dict[str, Any]:
+    """The cached CoRE Stack data the LLM opinion is based on, for one entity."""
+    folder = _block_dir(raw_root, entity["state"], entity["district"], entity["block"])
+    uid = entity["uid"]
+    if entity["kind"] == "mws":
+        return _no_data_dict(
+            {
+                "mws": mws_rows(folder, uid),
+                "villages": village_rows(folder, mws_village_ids(folder, uid)),
+            }
+        )
+    if entity["kind"] == "waterbody":
+        home = (result.get("identity") or {}).get("home_mws")
+        return _no_data_dict(
+            {
+                "waterbody": waterbody_rows(folder, uid),
+                "home_mws": {"uid": home, "data": mws_rows(folder, str(home))} if home else None,
+            }
+        )
+    # village: its own records, plus each micro-watershed it overlaps (maybe in another block)
+    overlaps = []
+    for m in result.get("mws") or []:
+        mws_folder = _block_dir(
+            raw_root, entity["state"], entity["district"], m.get("tehsil") or entity["block"]
+        )
+        overlaps.append({"uid": m["uid"], "data": mws_rows(mws_folder, str(m["uid"]))})
+    return _no_data_dict({"village": village_rows(folder, [uid]).get(uid, {}), "mws": overlaps})
 
 
 # --- Runs in the API process ---
@@ -72,40 +286,83 @@ def _run_analyse(entity: dict[str, str], answers: dict[str, str]) -> dict[str, A
 class SeftService:
     def __init__(self, settings: Settings) -> None:
         key = settings.core_stack_api_key
-        self._pool = ProcessPoolExecutor(
-            max_workers=settings.seft_pool_workers,
-            mp_context=multiprocessing.get_context("spawn"),
-            initializer=_init_process,
-            initargs=(str(settings.core_seft_data), key.get_secret_value() if key else None),
+        pool_args: dict[str, Any] = {
+            "mp_context": multiprocessing.get_context("spawn"),
+            "initializer": _init_process,
+            "initargs": (str(settings.core_seft_data), key.get_secret_value() if key else None),
+        }
+        self._pool = ProcessPoolExecutor(max_workers=settings.seft_pool_workers, **pool_args)
+        # Separate pool so a long download never blocks analyses
+        self._download_pool = ProcessPoolExecutor(
+            max_workers=settings.seft_download_workers, **pool_args
         )
+        self._download_timeout_s = settings.seft_download_timeout_s
 
     async def analyse(self, entity: Entity, answers: dict[str, str]) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
+        args = entity.model_dump(include={"kind", "state", "district", "block", "type"})
+        args["uid"] = entity.uid
         try:
-            return await loop.run_in_executor(
-                self._pool, _run_analyse, entity.model_dump(), answers
-            )
+            return await loop.run_in_executor(self._pool, _run_analyse, args, answers)
         except CacheMiss as exc:
             raise NotDownloaded(str(exc)) from exc
         except UnknownEntity as exc:
             raise AppError("entity_not_found", 404, str(exc)) from exc
         except Exception as exc:
             logger.exception("SEFT failed")
-            raise AppError("seft_error", 500, "SEFT could not analyse this MWS") from exc
+            raise AppError("seft_error", 500, "SEFT could not analyse this entity") from exc
+
+    async def fetch(self, entity: Entity) -> None:
+        """Download the entity's block. Waterbodies also need the waterbody layers."""
+        loop = asyncio.get_running_loop()
+        include = "waterbody" if entity.kind == "waterbody" else None
+        job = loop.run_in_executor(
+            self._download_pool, _run_fetch, entity.state, entity.district, entity.block, include
+        )
+        await asyncio.wait_for(job, self._download_timeout_s)
+
+    async def entity_data(self, entity: Entity, result: dict[str, Any]) -> dict[str, Any]:
+        """Cached CoRE Stack data for the LLM opinion: the entity's own and its MWSs'."""
+        loop = asyncio.get_running_loop()
+        args = entity.model_dump(include={"kind", "state", "district", "block"})
+        args["uid"] = entity.uid
+        return await loop.run_in_executor(self._pool, _run_entity_data, args, result)
 
     def close(self) -> None:
         self._pool.shutdown(cancel_futures=True)
+        self._download_pool.shutdown(cancel_futures=True)
 
 
 # --- Mapping SEFT output to API models ---
 
+# SEFT's notes cite its internal signal ids, e.g. "(s_soge_stage)" or "(ctx_no_canal, ctx_no_river)"
+_SIGNAL_IDS = re.compile(r"\s*\((?:(?:s|ctx|sys)_[a-z0-9_]+(?:,\s*)?)+\)")
 
-def _triggered(result: dict[str, Any]) -> list[dict[str, Any]]:
-    return [p for p in result.get("pathways", []) if p["status"] == "triggered"]
+
+def _clean(note: str | None) -> str | None:
+    return _SIGNAL_IDS.sub("", note) if note else note
 
 
 def _linked(rows: list[dict[str, Any]], pattern_id: str) -> list[str]:
     return [row["id"] for row in rows if pattern_id in row["because"]]
+
+
+def _scheme_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Schemes with "because". Waterbody schemes lack it, so take it from the interventions."""
+    rows = []
+    for scheme in result.get("schemes", []):
+        because = scheme.get("because")
+        if because is None:
+            because = sorted(
+                {
+                    p
+                    for i in result["interventions"]
+                    if scheme["id"] in i["schemes"]
+                    for p in i["because"]
+                }
+            )
+        rows.append(scheme | {"because": because})
+    return rows
 
 
 def _questions(
@@ -113,11 +370,13 @@ def _questions(
     pattern_ids: set[str],
     answers: dict[str, str],
     answered: dict[str, Question],
+    must_ask_only: bool,
 ) -> list[Question]:
     questions: list[Question] = []
-    for q in result["questions"]:  # SEFT's order: most useful first
-        linked = [p for p in q["affects_stresses"] if p in pattern_ids]
-        if q["id"] not in answers and not (q["applies"] and linked):
+    for q in result.get("questions", []):
+        priority = q["must_ask"]["band"]
+        is_answered = q["id"] in answers
+        if not is_answered and (not q["applies"] or (must_ask_only and priority != "must")):
             continue
         questions.append(
             Question(
@@ -125,8 +384,8 @@ def _questions(
                 kind=q["kind"],
                 text=q["text"],
                 options=[Option(**option) for option in q["options"]],
-                priority=q["must_ask"]["band"],
-                pattern_ids=linked,
+                priority=priority,
+                pattern_ids=[p for p in q["affects_stresses"] if p in pattern_ids],
                 answered_option_id=answers.get(q["id"]),
             )
         )
@@ -142,18 +401,104 @@ def _questions(
     return questions
 
 
-def to_response(
+def _commons_connect(result: dict[str, Any]) -> list[CommonsConnectQuestion]:
+    return [
+        CommonsConnectQuestion(
+            form=q["form"],
+            form_title=q["form_title"],
+            section=q.get("section"),
+            id=q["id"],
+            label=q["label"],
+            type=q.get("type"),
+            options=[Option(**option) for option in q["options"]],
+            priority=(q.get("must_ask") or {}).get("band"),
+        )
+        for q in result.get("commons_connect", [])
+    ]
+
+
+def _mws(result: dict[str, Any]) -> MwsDetails | None:
+    if result.get("kind") != "mws":
+        return None
+    identity = result.get("identity", {})
+    return MwsDetails(
+        area_ha=identity.get("area_ha"),
+        area_km2=identity.get("area_km2"),
+        n_villages=identity.get("n_villages"),
+    )
+
+
+def _waterbody(result: dict[str, Any]) -> WaterbodyDetails | None:
+    if result.get("kind") != "waterbody":
+        return None
+    identity = result.get("identity", {})
+    return WaterbodyDetails(
+        type=identity.get("type"),
+        type_label=identity.get("type_label"),
+        type_description=identity.get("type_description"),
+        status=identity.get("status"),
+        area_ha=identity.get("area_ha"),
+        home_mws=identity.get("home_mws"),
+        villages=identity.get("villages") or [],
+        lat=identity.get("lat"),
+        lon=identity.get("lon"),
+        roles=result.get("roles") or {},
+    )
+
+
+def _village(result: dict[str, Any], include_raw: bool) -> VillageDetails | None:
+    if result.get("kind") != "village":
+        return None
+    identity = result.get("identity", {})
+    village = (result.get("villages") or [{}])[0]
+    return VillageDetails(
+        name=identity.get("name"),
+        area_ha=identity.get("area_ha"),
+        population=village.get("population"),
+        st_population=village.get("st_population"),
+        sc_population=village.get("sc_population"),
+        literacy_rate=village.get("literacy_rate"),
+        livestock=village.get("livestock"),
+        development=village.get("development"),
+        mws=[
+            VillageMws(
+                uid=m["uid"],
+                tehsil=m.get("tehsil"),
+                share=m.get("share"),
+                area_ha=m.get("area_ha"),
+                largest=bool(m.get("largest")),
+                intro_note=_clean(m.get("intro_note")),
+                dominant_system=m.get("dominant_system"),
+                triggered_stresses=[
+                    VillageStress(id=o["id"], label=o.get("label"), intensity=o.get("intensity"))
+                    for o in m.get("observed_stresses") or []
+                ],
+                error=m.get("error"),
+            )
+            for m in result.get("mws") or []
+        ],
+        facilities=village.get("facilities") if include_raw else None,
+        antyodaya=village.get("antyodaya") if include_raw else None,
+    )
+
+
+def to_analysis(
     result: dict[str, Any],
     answers: dict[str, str],
     answered: dict[str, Question],
-) -> DiagnoseResponse:
-    triggered = _triggered(result)
-    pattern_ids = {p["id"] for p in triggered}
-    questions = _questions(result, pattern_ids, answers, answered)
-    interventions = result["interventions"]
-    schemes = result["schemes"]
+    options: AnalysisOptions,
+) -> Analysis:
+    pathways = result.get("pathways", [])  # every pattern SEFT returns
+    pattern_ids = {p["id"] for p in pathways}
+    questions = _questions(result, pattern_ids, answers, answered, options.must_ask_only)
+    interventions = result.get("interventions", [])
+    schemes = _scheme_rows(result)
 
-    return DiagnoseResponse(
+    return Analysis(
+        intro_note=_clean(result.get("intro_note")),
+        mws=_mws(result),
+        waterbody=_waterbody(result),
+        village=_village(result, options.include_village_raw_data),
         stress_groups=[
             StressGroup(
                 id=g["id"],
@@ -168,16 +513,17 @@ def to_response(
             Pattern(
                 id=p["id"],
                 label=p["label"],
-                intensity=p["intensity"],
-                severity=p["severity"],
-                confidence=p["posterior"],
-                band=p["band"],
-                public_note=p["public_note"],
+                status=p["status"],
+                intensity=p.get("intensity"),
+                severity=p.get("severity"),
+                confidence=p.get("posterior"),
+                band=p.get("band"),
+                public_note=_clean(p.get("public_note")),
                 question_ids=[q.id for q in questions if p["id"] in q.pattern_ids],
                 intervention_ids=_linked(interventions, p["id"]),
                 scheme_ids=_linked(schemes, p["id"]),
             )
-            for p in triggered
+            for p in pathways
         ],
         questions=questions,
         interventions=[
@@ -205,28 +551,73 @@ def to_response(
             )
             for s in schemes
         ],
-        context={k: v for k, v in result["context"]["labels"].items() if v},
+        commons_connect=_commons_connect(result) if options.include_commons_connect else None,
+        context={k: v for k, v in result.get("context", {}).get("labels", {}).items() if v},
         versions=Versions(library=result["library_version"], knowledge=result["knowledge_version"]),
     )
 
 
 def pattern_changes(before: list[Pattern], after: list[Pattern]) -> list[PatternChange]:
-    """Patterns whose confidence or band moved. A missing side is reported as 0.0 / "none"."""
+    """Patterns whose status, confidence or band moved. A missing side is 'none' / 0.0."""
     old = {p.id: p for p in before}
     new = {p.id: p for p in after}
     changes: list[PatternChange] = []
     for pattern_id in sorted(old.keys() | new.keys()):
         a, b = old.get(pattern_id), new.get(pattern_id)
-        confidence = (a.confidence if a else 0.0, b.confidence if b else 0.0)
-        bands = (a.band if a else "none", b.band if b else "none")
-        if confidence[0] != confidence[1] or bands[0] != bands[1]:
-            changes.append(
-                PatternChange(
-                    pattern_id=pattern_id,
-                    confidence_before=confidence[0],
-                    confidence_after=confidence[1],
-                    band_before=bands[0],
-                    band_after=bands[1],
-                )
-            )
+        change = PatternChange(
+            pattern_id=pattern_id,
+            status_before=a.status if a else "none",
+            status_after=b.status if b else "none",
+            confidence_before=(a.confidence or 0.0) if a else 0.0,
+            confidence_after=(b.confidence or 0.0) if b else 0.0,
+            band_before=(a.band or "none") if a else "none",
+            band_after=(b.band or "none") if b else "none",
+        )
+        if (
+            change.status_before != change.status_after
+            or change.confidence_before != change.confidence_after
+            or change.band_before != change.band_after
+        ):
+            changes.append(change)
     return changes
+
+
+# --- Blocks (kind "tehsil") ---
+
+
+def _versions(result: dict[str, Any]) -> Versions:
+    return Versions(library=result["library_version"], knowledge=result["knowledge_version"])
+
+
+def to_block_analysis(result: dict[str, Any]) -> BlockAnalysis:
+    """SEFT's block summary, minus the parts that are always empty for a block (questions,
+    answers) and the names repeated in identity."""
+    return BlockAnalysis(
+        intro_note=_clean(result.get("intro_note")),
+        identity=result["identity"],
+        mix=result.get("mix") or {},
+        context=result.get("context") or {},
+        observed_stresses=[
+            s | {"public_note": _clean(s.get("public_note"))}
+            for s in result.get("observed_stresses") or []
+        ],
+        notes=[
+            n | {"public_note": _clean(n.get("public_note"))} for n in result.get("notes") or []
+        ],
+        schemes=result.get("schemes") or [],
+        interventions=result.get("interventions") or [],
+        waterbodies=result.get("waterbodies"),
+        evidence=result.get("evidence") or {},
+        versions=_versions(result),
+    )
+
+
+def to_block_patterns(result: dict[str, Any]) -> BlockPatterns:
+    return BlockPatterns(
+        state=result["state"],
+        district=result["district"],
+        tehsil=result["tehsil"],
+        n_mws=result["n_mws"],
+        stresses=result["stresses"],
+        versions=_versions(result),
+    )

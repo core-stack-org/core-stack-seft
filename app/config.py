@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -26,13 +26,28 @@ class Settings(BaseSettings):
     session_ttl_s: int = 86400
     seft_pool_workers: int = 2
 
-    # LLM (not used yet)
-    anthropic_api_key: SecretStr | None = None
-    llm_model: str = "claude-sonnet-5-5"
-    llm_max_tokens_diagnosis: int = 4000
-    llm_max_tokens_chat: int = 1500
+    # LLM: shared
+    llm_default_provider: Literal["gemini", "claude"] = "gemini"  # used when /diagnose names none
+    llm_max_tokens_chat: int = 4000  # per answer; Gemini counts its thinking tokens in this too
+    llm_max_tokens_opinion: int = 8000  # one opinion (two sections) plus Gemini's thinking
     llm_timeout_s: int = 60
-    chat_history_turns: int = 10
+    chat_history_turns: int = 4  # earlier question+answer pairs sent with each new question
+
+    # LLM: Claude
+    anthropic_api_key: SecretStr | None = None
+    claude_model: str = "claude-sonnet-5-5"
+    claude_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"  # thinking depth
+
+    # LLM: Gemini
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_thinking_level: Literal["minimal", "low", "medium", "high"] = "low"
+
+    seft_download_workers: int = (
+        1  # downloads in parallel; 1 keeps a district's files from being written twice at once
+    )
+    seft_download_timeout_s: int = 1800
+    download_retry_after_s: int = 300  # a failed download starts again on a GET after this long
 
     @field_validator("ask_platform_keys", "cors_origins", mode="before")
     @classmethod

@@ -1,0 +1,994 @@
+# Ask CoRE Stack API: frontend integration guide
+
+This guide is for integrating the Ask CoRE Stack API into the KYL frontend. It covers every endpoint, the TypeScript types of every request and response, the session status flow (including polling while data is prepared), the error format, and the order of calls.
+
+The examples are real responses from micro-watershed `12_313813` and block Basantrai in Godda, Jharkhand, shortened where marked.
+
+## 1. Basics
+
+- **Base URL:** configurable, e.g. `http://127.0.0.1:8000` locally. All app routes start with `/v1`.
+- **Format:** JSON in, JSON out. Send `Content-Type: application/json` on every `POST`.
+- **Headers on every `/v1` request:**
+
+  | Header | Value |
+  | --- | --- |
+  | `X-API-Key` | The platform key issued to KYL |
+  | `X-User-Id` | The logged-in KYL user's id, 1–128 characters |
+
+- **Sessions belong to one user.** A session created with one `X-User-Id` is invisible to every other user id (`404 session_not_found`).
+- **Sessions are not permanent.** They currently live in server memory and disappear when the server restarts. On `404 session_not_found` for a session the app created, start a new session.
+- **CORS:** the server allows `GET` and `POST` with the headers `Content-Type`, `X-API-Key` and `X-User-Id`, from the configured KYL origins.
+
+## 2. Flow
+
+```text
+1. POST /v1/sessions                  create a session for an MWS, waterbody, village or whole block
+      status "ready"      → show the analysis (for a block: block_analysis or block_patterns)
+      status "preparing"  → poll GET /v1/sessions/{id} until "ready" or "failed"  (section 4)
+      status "failed"     → show the error, offer "Try again"                     (section 4)
+2. POST /v1/sessions/{id}/follow-ups  optional, repeatable: answer SEFT's questions → updated analysis
+3. POST /v1/sessions/{id}/diagnose    optional, repeatable: ask a question → AI answer (MWS only)
+4. GET  /v1/sessions/{id}             any time: full session, including all questions and answers asked so far
+```
+
+Steps 2 and 3 can be mixed in any order once the session is `ready`. A block session (`kind: "tehsil"`) has neither: it is only step 1 and step 4. An answer from step 3 always reflects the follow-up answers given so far.
+
+## 3. Endpoints
+
+| Method | Path | Body | Success |
+| --- | --- | --- | --- |
+| `POST` | `/v1/sessions` | `CreateSessionRequest` | `201` `SessionCreated` |
+| `GET` | `/v1/sessions/{session_id}` | none | `200` `SessionView` |
+| `POST` | `/v1/sessions/{session_id}/follow-ups` | `FollowUpRequest` | `200` `FollowUpResponse` |
+| `POST` | `/v1/sessions/{session_id}/diagnose` | `DiagnoseRequest` | `200` `DiagnoseResponse` |
+| `GET` | `/health` | none, no headers | `200` `{"status": "ok"}` |
+
+### 3.1 `POST /v1/sessions`: create a session
+
+Runs SEFT's analysis for one place. Fast (about a second) when the place's block is already downloaded on the server; otherwise the server starts downloading it and answers `preparing` straight away.
+
+**Request**
+
+```json
+{
+  "entity": {
+    "kind": "mws",
+    "state": "Jharkhand",
+    "district": "Godda",
+    "block": "Basantrai",
+    "mws_id": "12_313813"
+  },
+  "language": "en",
+  "options": {
+    "must_ask_only": false,
+    "include_commons_connect": false,
+    "include_village_raw_data": false,
+    "include_llm_opinion": false,
+    "provider": "gemini"
+  }
+}
+```
+
+- `entity.kind` is `"mws"` (default), `"waterbody"`, `"village"` or `"tehsil"` (a whole block, section 3.6). For the first three, send the matching id: `mws_id`, `waterbody_id` or `village_id`. The other two ids are left out or `null`. A block needs no id but needs `type`.
+- `language`: `"en"` (default) or `"hi"`. AI answers are written in this language.
+- `options` (all optional, default `false`):
+  - `must_ask_only`: return only the most important questions (`priority: "must"`).
+  - `include_commons_connect`: also return the Commons Connect field-app questions in `analysis.commons_connect`.
+  - `include_village_raw_data`: for a village, also return raw `facilities` and `antyodaya` data.
+  - `include_llm_opinion`: an AI model also reviews SEFT's result and writes its own opinion (section 3.5). Works for MWS, waterbody and village sessions, not blocks. **Slower:** the session stays `preparing` for about 10–60 s more, and every follow-up takes that much longer too. Let the user choose, and say so in the UI.
+  - `provider`: `"gemini"` or `"claude"`, the AI model for the opinion. Leave it out for the server's default. Used only with `include_llm_opinion`.
+
+**Request body for each kind**
+
+Which fields each kind uses:
+
+| Field | `mws` | `waterbody` | `village` | `tehsil` (block) |
+| --- | --- | --- | --- | --- |
+| `entity.state`, `entity.district`, `entity.block` | required | required | required | required |
+| id | `mws_id` required | `waterbody_id` required | `village_id` required | none |
+| `entity.type` | not allowed | not allowed | not allowed | required: `"analysis"` or `"patterns"` |
+| `language` | used | used | used | ignored |
+| `options.must_ask_only` | used | used | ignored (no questions) | ignored |
+| `options.include_commons_connect` | used | used | ignored | ignored |
+| `options.include_village_raw_data` | ignored | ignored | used | ignored |
+| `options.include_llm_opinion`, `options.provider` | used | used | used | not allowed (`422`) |
+
+Micro-watershed (the full body is the example above; this is the shortest valid one):
+
+```json
+{
+  "entity": { "kind": "mws", "state": "Jharkhand", "district": "Godda", "block": "Basantrai", "mws_id": "12_313813" }
+}
+```
+
+Waterbody:
+
+```json
+{
+  "entity": { "kind": "waterbody", "state": "Jharkhand", "district": "Godda", "block": "Basantrai", "waterbody_id": "4328051" },
+  "language": "en",
+  "options": {
+    "must_ask_only": false,
+    "include_commons_connect": false,
+    "include_llm_opinion": false,
+    "provider": "gemini"
+  }
+}
+```
+
+Village:
+
+```json
+{
+  "entity": { "kind": "village", "state": "Odisha", "district": "Anugul", "block": "Anugul", "village_id": "404344" },
+  "language": "en",
+  "options": {
+    "include_village_raw_data": false,
+    "include_llm_opinion": false,
+    "provider": "gemini"
+  }
+}
+```
+
+Block, summary (section 3.6):
+
+```json
+{
+  "entity": { "kind": "tehsil", "state": "Jharkhand", "district": "Godda", "block": "Basantrai", "type": "analysis" }
+}
+```
+
+Block, micro-watershed ids per stress (section 3.6):
+
+```json
+{
+  "entity": { "kind": "tehsil", "state": "Jharkhand", "district": "Godda", "block": "Basantrai", "type": "patterns" }
+}
+```
+
+**Response `201`: three possible shapes, by `status`**
+
+Ready (block already downloaded):
+
+```json
+{
+  "session_id": "ac46c354946947c7a543715d2553392b",
+  "status": "ready",
+  "analysis": { "...": "see Analysis, section 5" },
+  "block_analysis": null,
+  "block_patterns": null,
+  "error": null
+}
+```
+
+Preparing (block is being downloaded; poll, see section 4):
+
+```json
+{
+  "session_id": "91dddc8c3e5546f99fac52e62c9e51e0",
+  "status": "preparing",
+  "analysis": null,
+  "block_analysis": null,
+  "block_patterns": null,
+  "error": null
+}
+```
+
+Failed (the block's download failed recently):
+
+```json
+{
+  "session_id": "5d0c…",
+  "status": "failed",
+  "analysis": null,
+  "block_analysis": null,
+  "block_patterns": null,
+  "error": "Some data for this block could not be downloaded"
+}
+```
+
+Possible `error` texts: `"Some data for this block could not be downloaded"`, `"The download took too long"`, `"The download failed"`.
+
+With `include_llm_opinion: true`, the first response is always `preparing` (or `failed`), even for a downloaded block: the opinion is written in the background, and the session becomes `ready` only when both SEFT's analysis and the opinion are done. `analysis` stays `null` until then. Poll as in section 4.
+
+**Errors:** `422 validation_error` (bad body, e.g. `kind: "waterbody"` without `waterbody_id`, `kind: "tehsil"` without `type`, `type` on another kind, or `include_llm_opinion` on a block), `422 provider_unavailable` (the chosen `provider` is not configured; with `include_llm_opinion` only), `404 entity_not_found` (SEFT has no such MWS, waterbody or village in that block, or no such block in that district), `500 seft_error`.
+
+### 3.2 `GET /v1/sessions/{session_id}`: read a session (and poll it)
+
+Returns the whole session. When the session is `preparing` or `failed`, every GET also checks again on the server, so this is the endpoint to poll.
+
+**Response `200`**
+
+```json
+{
+  "session_id": "ac46c354946947c7a543715d2553392b",
+  "status": "ready",
+  "error": null,
+  "entity": {
+    "kind": "mws",
+    "state": "Jharkhand",
+    "district": "Godda",
+    "block": "Basantrai",
+    "mws_id": "12_313813",
+    "waterbody_id": null,
+    "village_id": null,
+    "type": null
+  },
+  "language": "en",
+  "options": { "must_ask_only": false, "include_commons_connect": false, "include_village_raw_data": false, "include_llm_opinion": false, "provider": null },
+  "analysis": { "...": "see Analysis; null unless status is ready" },
+  "block_analysis": null,
+  "block_patterns": null,
+  "answers": { "sys_after_paddy": "fallow" },
+  "turns": [
+    { "role": "user", "text": "Why is water short here?", "at": "2026-12-04T10:15:02.120000+00:00", "pattern_ids": [], "in_scope": null, "provider": null, "model": null, "prompt": null },
+    { "role": "assistant", "text": "…", "at": "2026-12-04T10:15:09.874000+00:00", "pattern_ids": ["groundwater.over_extraction"], "in_scope": true, "provider": "gemini", "model": "gemini-3.8-flash", "prompt": "answer-1" }
+  ]
+}
+```
+
+- `answers`: follow-up answers given so far, `question_id → option_id`.
+- `turns`: every question asked with `/diagnose` and its answer, oldest first. Use it to rebuild the chat when the page reloads.
+- For a block session, `analysis` is `null` and the result is in `block_analysis` or `block_patterns` (section 3.6), the same as on create.
+
+**Errors:** `404 session_not_found`.
+
+### 3.3 `POST /v1/sessions/{session_id}/follow-ups`: answer SEFT's questions
+
+Answers one or more of the questions in `analysis.questions`. The server reruns SEFT with all answers so far and returns the full new analysis. Works for MWS and waterbody sessions; villages and blocks have no questions.
+
+**Request.** Always a list; send one item for a single answer.
+
+```json
+{
+  "answers": [
+    { "question_id": "sys_after_paddy", "option_id": "fallow" },
+    { "question_id": "gw_well_depth", "option_id": "yes" }
+  ]
+}
+```
+
+- 1 to 50 answers per request.
+- `question_id` must be the `id` of a question currently in `analysis.questions`, and `option_id` one of that question's `options[].id`.
+- Answering a question again replaces the earlier answer.
+- All or nothing: if any answer is invalid, nothing is applied.
+- For a waterbody, a `kind: "type"` answer can change the waterbody type and therefore the question list. Answer newly shown questions in the next request.
+
+**Response `200`**
+
+```json
+{
+  "changed": [
+    {
+      "pattern_id": "productivity.rice_fallow_opportunity",
+      "status_before": "none",
+      "status_after": "not triggered",
+      "confidence_before": 0.0,
+      "confidence_after": 0.53,
+      "band_before": "none",
+      "band_after": "likely"
+    },
+    {
+      "pattern_id": "groundwater.irrigation_expansion",
+      "status_before": "not triggered",
+      "status_after": "none",
+      "confidence_before": 0.22,
+      "confidence_after": 0.0,
+      "band_before": "unlikely",
+      "band_after": "none"
+    }
+  ],
+  "analysis": { "...": "the full new Analysis; replace the old one with it" },
+  "answers": { "sys_after_paddy": "fallow", "gw_well_depth": "yes" }
+}
+```
+
+- With `include_llm_opinion` on, the server also writes a new opinion before answering (the patterns may have changed), so this call takes about 10–60 s more. Show a loader and set the client timeout to at least 120 s. The new opinion is in `analysis.llm_opinion`.
+- `changed` lists only the patterns whose status, confidence or band moved, so the UI can highlight them. `"none"` / `0.0` on one side means the pattern was not in the analysis before (it appeared) or is not after (it disappeared).
+- Replace the stored analysis with `analysis`; do not merge.
+
+**Errors:** `422 invalid_answer` (unknown question or option, or the same question twice; the message names the question), `422 validation_error` (empty list or more than 50), `422 not_supported` (block session), `409 district_preparing` (session not ready yet), `404 session_not_found`.
+
+### 3.4 `POST /v1/sessions/{session_id}/diagnose`: ask the AI a question
+
+Answers a free-text question about the place, using only SEFT's analysis of it, the follow-up answers given, and the last 4 questions and answers of this session. **Micro-watershed sessions only for now.**
+
+**Slow:** an answer usually takes 5–30 seconds (server timeout 60 s, with retries). Show a loader, set the client timeout to at least 120 s, and **do not let the user send another question on the same session until the answer arrives**.
+
+**Request**
+
+```json
+{
+  "question": "Why is water short here?",
+  "provider": "gemini",
+  "include_commons_connect": false
+}
+```
+
+- `question` (required): 1–1000 characters.
+- `provider` (optional): `"gemini"` or `"claude"`. Leave it out to use the server's default.
+- `include_commons_connect` (optional, default `false`): let the AI also see the Commons Connect questions as background.
+
+**Response `200`**
+
+```json
+{
+  "session_id": "ac46c354946947c7a543715d2553392b",
+  "reply": {
+    "turn_index": 1,
+    "question": "Why is water short here?",
+    "answer": "Most paddy fields are left fallow after the kharif harvest because this is a rainfed sub-humid area …",
+    "pattern_ids": ["productivity.rice_fallow_opportunity"],
+    "in_scope": true
+  }
+}
+```
+
+- `answer`: markdown. Render it as markdown.
+- `turn_index`: 1 for the session's first question, then 2, 3, ….
+- `pattern_ids`: ids from `analysis.patterns[].id` that the answer is about. Use them to highlight or link those patterns. May be empty.
+- `in_scope`: `false` when the question is off-topic or SEFT has no data on it (e.g. weather forecasts, prices). The answer then says so politely and `pattern_ids` is empty. Show a hint such as "Try asking about water, soil, crops or schemes here".
+
+**Errors:** `422 validation_error` (missing or empty `question`, unknown `provider`), `422 not_supported` (session is not an MWS, e.g. a waterbody, village or block), `422 provider_unavailable` (that AI provider is not configured on the server; retry without `provider`), `409 district_preparing`, `502 llm_error` (the AI could not answer; let the user retry; nothing was saved), `404 session_not_found`.
+
+### 3.5 The LLM opinion (`analysis.llm_opinion`)
+
+Present only for sessions created with `options.include_llm_opinion: true`. An AI model reads SEFT's result and the CoRE Stack data behind it (yearly water balance, cropping, drought, land use, groundwater, soil, surface water, village census and Antyodaya records, …) and writes two sections:
+
+- `independent_assessment`: the model's own reading of the data, with its own judgement of what counts as a problem, for each pattern SEFT checks.
+- `seft_review`: whether the model agrees with SEFT, pattern by pattern, and whether SEFT's thresholds suit this place.
+
+Both are markdown, a few hundred words each, in the session's `language`. Render them as markdown in two collapsible blocks, for example "SEFT review" and "Independent assessment". SEFT's analysis stays the source of truth; label the opinion as a second view from an AI model.
+
+```json
+"analysis": {
+  "...": "the usual analysis fields",
+  "llm_opinion": {
+    "independent_assessment": "This micro-watershed in Godda district receives moist sub-humid rainfall … Groundwater storage change was negative in all years from 2017 to 2024 …",
+    "seft_review": "Overall, SEFT's verdicts align well with … We agree with the 'triggered' status for Groundwater over-extraction, as …",
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "prompt": "opinion-1"
+  },
+  "llm_opinion_available": true,
+  "llm_opinion_error": null
+}
+```
+
+| Case | `llm_opinion` | `llm_opinion_available` | `llm_opinion_error` |
+| --- | --- | --- | --- |
+| Not asked for | `null` | `false` | `null` |
+| Asked for and written | object | `true` | `null` |
+| Asked for, but the AI failed | `null` | `false` | `"The LLM opinion could not be written"` |
+
+When the opinion failed, the session is still `ready` with SEFT's full analysis: show the analysis, and in place of the opinion show the error. A follow-up writes the opinion again, so it may succeed then.
+
+`/diagnose` also gives the opinion to the AI as context for answering questions.
+
+### 3.6 Blocks (`kind: "tehsil"`)
+
+A session for a whole block. Send the state, district and block names (no id) and a `type`:
+
+- `"analysis"`: SEFT's summary of the block, in `block_analysis`.
+- `"patterns"`: for each stress, the ids of the block's micro-watersheds where it is triggered, in `block_patterns`.
+
+```json
+{
+  "entity": {
+    "kind": "tehsil",
+    "state": "Jharkhand",
+    "district": "Godda",
+    "block": "Basantrai",
+    "type": "analysis"
+  }
+}
+```
+
+- `language` and `options` are ignored for a block; `include_llm_opinion: true` is refused (`422 validation_error`).
+- Status works as for the other kinds: `ready` straight away when the block is downloaded, otherwise `preparing` while it downloads; poll as in section 4.
+- `analysis` is always `null` for a block. Only one of `block_analysis` and `block_patterns` is set, as `type` asked; both are `null` until `ready`. To get the other one, create another session with the other `type`.
+- Follow-ups and `/diagnose` return `422 not_supported` for a block.
+- Counts, shares and ids cover only the micro-watersheds whose home is the block. Micro-watersheds that only touch it from a neighbouring block are left out.
+
+**Response `201` for `"analysis"`** (lists shortened to their first items)
+
+```json
+{
+  "session_id": "9b1c…",
+  "status": "ready",
+  "analysis": null,
+  "block_analysis": {
+    "intro_note": "Basantrai tehsil has 16 micro-watersheds over 184 km2, dominated by rainfed sub-humid farming (62% of the area). …",
+    "identity": { "state": "Jharkhand", "district": "Godda", "tehsil": "Basantrai", "n_mws": 16, "n_villages": 85, "area_ha": 18427.4 },
+    "mix": {
+      "shares": { "rainfed_rice_subhumid": 0.6188, "tree_crops": 0.1713, "groundwater_irrigated": 0.0943, "...": 0 },
+      "dominant": "rainfed_rice_subhumid",
+      "present": ["rainfed_rice_subhumid", "groundwater_irrigated", "tree_crops"],
+      "raw_total": null
+    },
+    "context": {
+      "rainfall": { "humid": 1.0 },
+      "aquifer": { "alluvium": 1.0 },
+      "gw_category": { "safe": 0.797, "semi_critical": 0.122 },
+      "canal": { "no_canal": 0.847, "canal_present": 0.153 }
+    },
+    "observed_stresses": [
+      {
+        "id": "agriculture.water_security",
+        "label": "Water security issues",
+        "n_mws": 8,
+        "share": 0.5,
+        "mean_intensity": 61.7,
+        "public_note": "Water for crops is under pressure: …"
+      }
+    ],
+    "notes": [
+      { "id": "agriculture.water_security", "label": "Water security issues", "public_note": "Water for crops is under pressure: …", "type": "stress" }
+    ],
+    "schemes": [
+      { "id": "mgnrega_nrm", "name": "VB-G RAM G (formerly MGNREGS) - natural resource management works", "n_mws": 15, "share": 0.938 }
+    ],
+    "interventions": [
+      { "id": "farm_pond", "name": "Farm ponds (unlined)", "side": "supply", "category": "storage", "n_mws": 9, "share": 0.562 }
+    ],
+    "waterbodies": {
+      "n_waterbodies": 332,
+      "by_type": { "farm_pond": 141, "river_reach": 120, "village_pond": 37, "...": 0 },
+      "by_status": { "regular": 268, "rarely_wet": 49, "new": 13 },
+      "recent_ponds": 13,
+      "rules": {
+        "wb.siltation": { "label": "Shrinking or silting", "applicable": 67, "triggered": 13, "insufficient": 0 }
+      },
+      "note": "Basantrai tehsil has 332 waterbodies covering 231 ha: …"
+    },
+    "evidence": { "n_scored": 16, "pools": "pack" },
+    "versions": { "library": "0.5.5", "knowledge": "0.5.5" }
+  },
+  "block_patterns": null,
+  "error": null
+}
+```
+
+- `observed_stresses[].id` uses the same ids as `Analysis.stress_groups[].id` of an MWS session, and `block_patterns.stresses[].id`.
+- `share` values are `n_mws` divided by the block's micro-watersheds (`identity.n_mws`), 0 to 1.
+- `waterbodies` is `null` when the block's waterbodies are not downloaded.
+
+**Response `201` for `"patterns"`** (list shortened)
+
+```json
+{
+  "session_id": "c19a…",
+  "status": "ready",
+  "analysis": null,
+  "block_analysis": null,
+  "block_patterns": {
+    "state": "Jharkhand",
+    "district": "Godda",
+    "tehsil": "Basantrai",
+    "n_mws": 16,
+    "stresses": [
+      {
+        "id": "agriculture.land_soil",
+        "label": "Land degradation and soil issues",
+        "n_mws": 8,
+        "mws_ids": ["12_316981", "12_317826", "12_318701", "12_319058", "12_319491", "12_319749", "12_328163", "12_332893"]
+      },
+      {
+        "id": "socio_economic.vulnerability",
+        "label": "Multi-dimensional vulnerability",
+        "n_mws": 2,
+        "mws_ids": ["12_313813", "12_333040"]
+      }
+    ],
+    "versions": { "library": "0.5.5", "knowledge": "0.5.5" }
+  },
+  "error": null
+}
+```
+
+- `n_mws` at the top is the number of micro-watersheds in the block; in each stress it is the number where that stress is triggered.
+- Only stresses triggered in at least one micro-watershed are listed, most micro-watersheds first.
+- Each `mws_ids` value can be used as `mws_id` to open an MWS session for that micro-watershed.
+
+## 4. Polling a `preparing` session
+
+When `POST /v1/sessions` returns `status: "preparing"` (any kind, blocks included), the server is either downloading the block's data or writing the LLM opinion (or both), in the background. An opinion alone takes about 10–60 s. This can take from under a minute to about 30 minutes (server timeout 1800 s). Several sessions in the same block share one download.
+
+Poll `GET /v1/sessions/{session_id}`:
+
+- Every **5 seconds**; after the first 2 minutes, every **15 seconds**.
+- Stop when `status` is `"ready"` (use `analysis`) or `"failed"` (show `error`).
+- Give up after **35 minutes** and show a timeout message.
+- Stop polling when the user leaves the screen.
+
+When `status` is `"failed"`:
+
+- Show `error` and a **Try again** button.
+- The server retries a failed download only after a cool-down of **5 minutes** since it failed. A GET before then returns `failed` again immediately. So **Try again** should call the same GET; if it is still `failed`, say "Please try again in a few minutes". Once the cool-down has passed, the GET restarts the download and returns `preparing`; resume polling.
+
+While a session is `preparing`, `follow-ups` and `diagnose` return `409 district_preparing`; keep their UI disabled until `ready`.
+
+```ts
+type Status = "preparing" | "ready" | "failed";
+
+async function waitUntilReady(
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<SessionView> {
+  const started = Date.now();
+  for (;;) {
+    const session = await api<SessionView>(`/v1/sessions/${sessionId}`, { signal });
+    if (session.status !== "preparing") return session; // "ready" or "failed"
+    const elapsed = Date.now() - started;
+    if (elapsed > 35 * 60_000) throw new Error("Preparing the data took too long");
+    await sleep(elapsed < 2 * 60_000 ? 5_000 : 15_000, signal);
+  }
+}
+```
+
+## 5. Types
+
+```ts
+// ---------- Requests ----------
+
+type EntityKind = "mws" | "waterbody" | "village" | "tehsil"; // "tehsil" = a whole block
+type Language = "en" | "hi";
+type Status = "preparing" | "ready" | "failed";
+
+interface Entity {
+  kind?: EntityKind;            // default "mws"
+  state: string;
+  district: string;
+  block: string;
+  mws_id?: string | null;       // required when kind is "mws", e.g. "12_313813"
+  waterbody_id?: string | null; // required when kind is "waterbody", e.g. "4328051"
+  village_id?: string | null;   // required when kind is "village", e.g. "404344"
+  type?: "analysis" | "patterns" | null; // required when kind is "tehsil"; not allowed otherwise
+}
+
+interface AnalysisOptions {
+  must_ask_only?: boolean;
+  include_commons_connect?: boolean;
+  include_village_raw_data?: boolean;
+  include_llm_opinion?: boolean;          // slower: see section 3.5
+  provider?: "gemini" | "claude" | null;  // for the opinion; null = server default
+}
+
+interface CreateSessionRequest {
+  entity: Entity;
+  language?: Language;          // default "en"
+  options?: AnalysisOptions;
+}
+
+interface FollowUpAnswer {
+  question_id: string;
+  option_id: string;
+}
+
+interface FollowUpRequest {
+  answers: FollowUpAnswer[];    // 1 to 50
+}
+
+interface DiagnoseRequest {
+  question: string;             // 1 to 1000 characters
+  provider?: "gemini" | "claude" | null;
+  include_commons_connect?: boolean;
+}
+
+// ---------- Responses ----------
+
+interface SessionCreated {
+  session_id: string;
+  status: Status;
+  analysis: Analysis | null;    // set only when status is "ready"; always null for a block
+  block_analysis: BlockAnalysis | null; // block with type "analysis", when "ready"
+  block_patterns: BlockPatterns | null; // block with type "patterns", when "ready"
+  error: string | null;         // set only when status is "failed"
+}
+
+interface SessionView {
+  session_id: string;
+  status: Status;
+  error: string | null;
+  entity: Required<Entity>;
+  language: Language;
+  options: Required<AnalysisOptions>;
+  analysis: Analysis | null;
+  block_analysis: BlockAnalysis | null;
+  block_patterns: BlockPatterns | null;
+  answers: Record<string, string>; // question_id -> option_id
+  turns: Turn[];
+}
+
+interface FollowUpResponse {
+  changed: PatternChange[];
+  analysis: Analysis;
+  answers: Record<string, string>;
+}
+
+interface DiagnoseResponse {
+  session_id: string;
+  reply: Reply;
+}
+
+interface Reply {
+  turn_index: number;
+  question: string;
+  answer: string;               // markdown
+  pattern_ids: string[];
+  in_scope: boolean;
+}
+
+interface Turn {
+  role: "user" | "assistant";
+  text: string;                 // the question, or the answer (markdown)
+  at: string;                   // ISO 8601 UTC
+  // assistant turns only:
+  pattern_ids: string[];
+  in_scope: boolean | null;
+  provider: string | null;
+  model: string | null;
+  prompt: string | null;
+}
+
+interface PatternChange {
+  pattern_id: string;
+  status_before: string;        // "none" = pattern was not present
+  status_after: string;         // "none" = pattern is no longer present
+  confidence_before: number;
+  confidence_after: number;
+  band_before: string;
+  band_after: string;
+}
+
+interface ApiError {
+  error: { code: string; message: string };
+}
+
+// ---------- Analysis ----------
+
+interface Analysis {
+  intro_note: string | null;                // SEFT's summary paragraph about the place
+  mws: MwsDetails | null;                   // set when kind is "mws"
+  waterbody: WaterbodyDetails | null;       // set when kind is "waterbody"
+  village: VillageDetails | null;           // set when kind is "village"
+  stress_groups: StressGroup[];
+  patterns: Pattern[];
+  questions: Question[];
+  interventions: Intervention[];
+  schemes: Scheme[];
+  commons_connect: CommonsConnectQuestion[] | null; // only with include_commons_connect
+  context: Record<string, string>;          // e.g. { rainfall, aquifer, terrain, gw_category, canal, cropping }
+  versions: { library: string; knowledge: string };
+  // only with options.include_llm_opinion:
+  llm_opinion: LlmOpinion | null;
+  llm_opinion_available: boolean;
+  llm_opinion_error: string | null;
+}
+
+interface LlmOpinion {
+  independent_assessment: string; // markdown: the AI's own reading of the data
+  seft_review: string;            // markdown: does the AI agree with SEFT, pattern by pattern
+  provider: string;               // "gemini" | "claude"
+  model: string;
+  prompt: string;                 // prompt version, e.g. "opinion-1"
+}
+
+interface StressGroup {
+  id: string;                   // e.g. "agriculture.water_security"
+  label: string;                // e.g. "Water security issues"
+  confidence: number;           // 0 to 1
+  band: string;                 // "confirmed" | "likely" | "uncertain" | "unlikely"
+  pattern_ids: string[];        // patterns behind this stress
+}
+
+interface Pattern {
+  id: string;                   // e.g. "groundwater.over_extraction"
+  label: string;                // e.g. "Groundwater over-extraction"
+  status: string;               // "triggered", "not triggered", "insufficient data", ...
+  intensity: number | null;     // 0 to 100
+  severity: string | null;      // e.g. "moderate"; triggered patterns only
+  confidence: number | null;    // 0 to 1
+  band: string | null;          // "confirmed" | "likely" | "uncertain" | "unlikely"
+  public_note: string | null;   // plain-language explanation; triggered patterns only
+  question_ids: string[];       // questions that can change this pattern
+  intervention_ids: string[];
+  scheme_ids: string[];
+}
+
+interface Question {
+  id: string;                   // e.g. "sys_rabi_source"
+  kind: "system" | "stress" | "type"; // "type": waterbodies only
+  text: string;
+  options: { id: string; label: string }[];
+  priority: "must" | "useful" | "skip";
+  pattern_ids: string[];        // patterns it can change; may be empty
+  answered_option_id: string | null; // the current answer, if any
+}
+
+interface Intervention {
+  id: string;                   // e.g. "water_budgeting"
+  name: string;
+  category: string;             // e.g. "governance"
+  fit: string;                  // "suited" | "possible"
+  what: string;
+  where: string;
+  caution: string | null;
+  pattern_ids: string[];        // patterns it addresses
+  scheme_ids: string[];         // schemes that can fund it
+}
+
+interface Scheme {
+  id: string;                   // e.g. "mgnrega_nrm"
+  name: string;
+  level: string;                // e.g. "central", "state"
+  status: string;
+  caution: string | null;
+  pattern_ids: string[];
+}
+
+interface CommonsConnectQuestion {
+  form: string;
+  form_title: string;
+  section: string | null;
+  id: string;
+  label: string;
+  type: string | null;
+  options: { id: string; label: string }[];
+  priority: "must" | "useful" | "skip" | null;
+}
+
+interface MwsDetails {
+  area_ha: number | null;
+  area_km2: number | null;
+  n_villages: number | null;
+}
+
+interface WaterbodyDetails {
+  type: string | null;          // e.g. "village_pond"; type questions can change it
+  type_label: string | null;    // e.g. "Village pond"
+  type_description: string | null;
+  status: string | null;        // e.g. "regular"
+  area_ha: number | null;
+  home_mws: string | null;      // the MWS it sits in, e.g. "12_317253"
+  villages: string[];
+  lat: number | null;
+  lon: number | null;
+  roles: Record<string, number>; // e.g. { role_irrigation: 0.404, role_drought_protection: 0.5 }, 0 to 1
+}
+
+interface VillageDetails {
+  name: string | null;
+  area_ha: number | null;
+  population: number | null;
+  st_population: number | null;
+  sc_population: number | null;
+  literacy_rate: number | null;
+  livestock: Record<string, number> | null;
+  development: {
+    groups: { label: string; themes: { id: string; label: string; rating: string | null }[] }[];
+    gaps: string[];             // themes rated low
+    n_themes: number | null;
+    households: { label: string; value: number | null; share: number | null }[];
+    access: { label: string; km: number | null; far: boolean | null; limit_km: number | null }[];
+    far: string[];              // services that are far, as text
+  } | null;
+  mws: {
+    uid: string;
+    tehsil: string | null;
+    share: number | null;       // share of the village in this MWS, 0 to 1
+    area_ha: number | null;
+    largest: boolean;
+    intro_note: string | null;
+    dominant_system: string | null;
+    triggered_stresses: { id: string; label: string | null; intensity: number | null }[];
+    error: string | null;       // set when this MWS's data is not downloaded
+  }[];
+  facilities: Record<string, unknown> | null; // only with include_village_raw_data
+  antyodaya: Record<string, unknown> | null;  // only with include_village_raw_data
+}
+
+// ---------- Blocks (kind "tehsil") ----------
+
+interface BlockAnalysis {
+  intro_note: string | null;
+  identity: {
+    state: string;
+    district: string;
+    tehsil: string;
+    n_mws: number;
+    n_villages: number | null;
+    area_ha: number | null;
+  };
+  mix: {
+    shares: Record<string, number>; // production system -> share of the block's area, 0 to 1
+    dominant: string;
+    present: string[];
+    raw_total: number | null;
+  };
+  context: Record<string, Record<string, number>>; // e.g. { aquifer: { alluvium: 1.0 } }, shares 0 to 1
+  observed_stresses: BlockStress[];
+  notes: { id: string; label: string; public_note: string | null; type: string | null }[];
+  schemes: { id: string; name: string; n_mws: number; share: number }[];
+  interventions: {
+    id: string;
+    name: string;
+    side: string | null;        // "supply" | "demand"
+    category: string | null;
+    n_mws: number;
+    share: number;
+  }[];
+  waterbodies: {
+    n_waterbodies: number;
+    by_type: Record<string, number>;
+    by_status: Record<string, number>;
+    recent_ponds: number | null;
+    rules: Record<string, { label: string; applicable: number; triggered: number; insufficient: number }>;
+    note: string | null;
+  } | null;                     // null when the block's waterbodies are not downloaded
+  evidence: Record<string, unknown>;
+  versions: { library: string; knowledge: string };
+}
+
+interface BlockStress {
+  id: string;                   // e.g. "agriculture.water_security"
+  label: string;
+  n_mws: number;                // micro-watersheds where it is triggered
+  share: number;                // n_mws / identity.n_mws, 0 to 1
+  mean_intensity: number | null;
+  public_note: string | null;
+}
+
+interface BlockPatterns {
+  state: string;
+  district: string;
+  tehsil: string;
+  n_mws: number;                // micro-watersheds in the block
+  stresses: {
+    id: string;                 // same ids as BlockStress.id
+    label: string;
+    n_mws: number;              // micro-watersheds where it is triggered
+    mws_ids: string[];          // those micro-watersheds; usable as Entity.mws_id
+  }[];                          // most micro-watersheds first
+  versions: { library: string; knowledge: string };
+}
+```
+
+**How the pieces link.** Everything refers to each other by id within one analysis:
+
+- `Pattern.question_ids` → `Question.id`; `Question.pattern_ids` → `Pattern.id`
+- `Pattern.intervention_ids` → `Intervention.id`; `Pattern.scheme_ids` → `Scheme.id`
+- `Intervention.scheme_ids` → `Scheme.id`
+- `StressGroup.pattern_ids` → `Pattern.id`
+- `Reply.pattern_ids` → `Pattern.id`
+
+Patterns to show prominently are those with `status: "triggered"`; the others were checked and not found.
+
+### Example `Analysis` (MWS `12_313813`, lists shortened to their first items)
+
+```json
+{
+  "intro_note": "A micro-watershed of 1,324 ha with a mix of groundwater-irrigated farming (52%) and orchards, plantations and farm trees (27%). …",
+  "mws": { "area_ha": 1324.47, "area_km2": 13.2, "n_villages": 4 },
+  "waterbody": null,
+  "village": null,
+  "stress_groups": [
+    {
+      "id": "agriculture.water_security",
+      "label": "Water security issues",
+      "confidence": 0.788,
+      "band": "likely",
+      "pattern_ids": ["groundwater.over_extraction", "groundwater.water_balance_deficit", "drought.kharif_drought", "irrigation.rabi_water_shortfall"]
+    }
+  ],
+  "patterns": [
+    {
+      "id": "groundwater.over_extraction",
+      "label": "Groundwater over-extraction",
+      "status": "triggered",
+      "intensity": 48.0,
+      "severity": "moderate",
+      "confidence": 0.744,
+      "band": "likely",
+      "public_note": "Groundwater is being pumped faster than it is recharged when …",
+      "question_ids": ["sys_rabi_source", "sys_irrigated_share", "gw_borewell_density", "gw_new_wells_rabi", "drinking_summer", "gw_well_depth"],
+      "intervention_ids": ["water_budgeting", "crop_diversification", "recharge_pits_shafts", "micro_irrigation", "check_dam"],
+      "scheme_ids": ["mgnrega_nrm", "pmksy_pdmc", "jsa_catch_the_rain", "jjm"]
+    }
+  ],
+  "questions": [
+    {
+      "id": "sys_rabi_source",
+      "kind": "system",
+      "text": "Where does most of the water for rabi and summer crops come from?",
+      "options": [
+        { "id": "canal", "label": "Canal" },
+        { "id": "bore", "label": "Borewells, tubewells or dug wells" },
+        { "id": "tank", "label": "Tanks, ponds or check dams" },
+        { "id": "none", "label": "No irrigation; second crops grow on residual moisture" }
+      ],
+      "priority": "must",
+      "pattern_ids": ["groundwater.over_extraction", "groundwater.water_balance_deficit", "waterbody_shrinkage"],
+      "answered_option_id": null
+    }
+  ],
+  "interventions": [
+    {
+      "id": "water_budgeting",
+      "name": "Village crop-water budgeting and water security plans",
+      "category": "governance",
+      "fit": "suited",
+      "what": "The village estimates water available from rain, surface storage and groundwater, …",
+      "where": "Village or micro-watershed",
+      "caution": null,
+      "pattern_ids": ["groundwater.over_extraction", "groundwater.water_balance_deficit", "irrigation.rabi_water_shortfall", "drinking_water.scarcity"],
+      "scheme_ids": ["atal_bhujal", "mh_pocra", "mgnrega_nrm"]
+    }
+  ],
+  "schemes": [
+    {
+      "id": "mgnrega_nrm",
+      "name": "VB-G RAM G (formerly MGNREGS) - natural resource management works",
+      "level": "central",
+      "status": "In force since 1 July 2026, replacing MGNREGS (verify the new works list)",
+      "caution": null,
+      "pattern_ids": ["groundwater.over_extraction", "drought.kharif_drought", "waterbody_shrinkage"]
+    }
+  ],
+  "commons_connect": null,
+  "context": {
+    "rainfall": "Moist sub-humid / humid (>= 1300 mm)",
+    "aquifer": "Alluvium",
+    "terrain": "Plain (plain >= 60%)",
+    "gw_category": "Semi-critical (70-90%)",
+    "canal": "No canal",
+    "cropping": "Intensive (CI >= 1.5)"
+  },
+  "versions": { "library": "0.5.5", "knowledge": "0.5.5" },
+  "llm_opinion": null,
+  "llm_opinion_available": false,
+  "llm_opinion_error": null
+}
+```
+
+## 6. Errors
+
+Every error has the same body, whatever the endpoint:
+
+```json
+{ "error": { "code": "validation_error", "message": "body.question: Field required" } }
+```
+
+Switch on `error.code`; `message` is human-readable and may change.
+
+| Code | HTTP | Meaning | What the UI should do |
+| --- | --- | --- | --- |
+| `invalid_api_key` | 401 | `X-API-Key` missing or wrong | Configuration problem; show a generic error |
+| `missing_user_id` | 400 | `X-User-Id` missing | Send the logged-in user's id |
+| `validation_error` | 422 | Request body or header is invalid | Fix the request; for user input, show the message |
+| `session_not_found` | 404 | Unknown session, another user's, or lost on a server restart | Start a new session |
+| `entity_not_found` | 404 | No such MWS, waterbody or village in that block, or no such block in that district | Tell the user the place was not found |
+| `district_preparing` | 409 | Session is not `ready` yet (data downloading or LLM opinion being written) | Keep polling (section 4) |
+| `invalid_answer` | 422 | Follow-up answer refers to an unknown question or option, or repeats a question | Refresh questions from the latest analysis |
+| `not_supported` | 422 | `/diagnose` on a waterbody, village or block session, or follow-ups on a block | Hide the question box (and, for blocks, follow-ups) for these sessions |
+| `provider_unavailable` | 422 | The chosen AI provider is not configured | Retry without `provider` |
+| `llm_error` | 502 | The AI could not answer | Show "Couldn't get an answer, try again"; nothing was saved |
+| `seft_error` | 500 | The analysis engine failed | Show a generic error |
+| `http_error` | varies | Wrong URL or method | Bug in the client |
+
+## 7. Integration checklist
+
+- [ ] Send `X-API-Key`, `X-User-Id` and `Content-Type: application/json` on every `/v1` call.
+- [ ] After `POST /v1/sessions`, branch on `status`: `ready` → render `analysis` (blocks: `block_analysis` or `block_patterns`); `preparing` → poll; `failed` → show `error` with **Try again**.
+- [ ] Poll every 5 s, then every 15 s after 2 minutes; stop on `ready`, `failed`, 35 minutes, or leaving the screen.
+- [ ] Disable follow-ups and the question box until `status` is `ready`.
+- [ ] After a follow-up, replace the analysis with `response.analysis` and highlight `response.changed`.
+- [ ] Offer `include_llm_opinion` as a choice when creating a session, with a note that it makes loading and follow-ups slower; pass `provider` with it if the user picks one.
+- [ ] Show `analysis.llm_opinion` as two markdown blocks labelled as an AI second view; when `llm_opinion_available` is false and `llm_opinion_error` is set, show the error there instead.
+- [ ] With the opinion on, show a loader on follow-ups and use a client timeout of at least 120 s.
+- [ ] Show the question box for `kind: "mws"` sessions only, and no follow-ups for `kind: "tehsil"`.
+- [ ] For a block, send `type: "analysis"` or `"patterns"`; link each id in `block_patterns.stresses[].mws_ids` to an MWS session.
+- [ ] While `/diagnose` is running, show a loader and block sending another question on that session; client timeout at least 120 s.
+- [ ] Render `reply.answer` as markdown; highlight `reply.pattern_ids`; show a hint when `reply.in_scope` is `false`.
+- [ ] On page reload, restore the chat from `GET /v1/sessions/{id}` → `turns`.
+- [ ] On `404 session_not_found`, create a new session.
