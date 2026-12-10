@@ -8,18 +8,22 @@ from app.prompts import OPINION_PROMPT_VERSION, fill, load
 from app.schemas.api import LlmOpinion, OpinionOutput
 from app.services.diagnosis import answers_as_text, package_json
 from app.services.llm_service import LlmService
+from app.services.place_data import field_guides, has_data, internal_terms
 from app.services.seft_service import SeftService
 from app.sessions.store import SessionData
 
 logger = logging.getLogger(__name__)
 
-# Where each entity's micro-watershed data sits in `data`, for the field guide
-_MWS_DATA_PLACES = (
-    "The guide below describes every micro-watershed dataset. In `data`, the micro-watershed "
-    "datasets are in `data.mws` for a micro-watershed, in `data.home_mws.data` for a waterbody, "
-    "and in each `data.mws[].data` for a village. Missing values (-9999 in the source) have "
-    "already been replaced with null."
+# Shown to the user as llm_opinion_error when no opinion is written on purpose
+NOT_ASSESSED_WATERBODY = (
+    "CoRE Stack does not assess this type of waterbody, so there is no AI opinion for it"
 )
+NOTHING_TO_REVIEW = "CoRE Stack checked no patterns for this place, so there is no AI opinion"
+NO_DATA_LOADED = "The data for this place could not be loaded, so there is no AI opinion"
+
+
+class OpinionSkipped(Exception):
+    """No LLM call was made, on purpose; the message says why, for the user."""
 
 
 def _location(session: SessionData, result: dict[str, Any]) -> dict[str, Any]:
@@ -133,12 +137,10 @@ def _verdict(result: dict[str, Any], kind: str) -> dict[str, Any]:
     }
 
 
-def system_prompt(language: str) -> str:
-    """The opinion task, then the field guide for the micro-watershed data."""
-    guide = (
-        f"## Field guide for the micro-watershed data\n\n{_MWS_DATA_PLACES}\n\n{load('data_mws')}"
-    )
-    return fill(f"{load('opinion')}\n\n{guide}", language)
+def system_prompt(language: str, kind: str) -> str:
+    """The opinion task, then the field guides for this kind of place's data."""
+    guides = field_guides(kind)
+    return fill(f"{load('opinion')}\n\n{guides}" if guides else load("opinion"), language)
 
 
 def build_input(session: SessionData, data: dict[str, Any]) -> dict[str, Any]:
@@ -150,17 +152,24 @@ def build_input(session: SessionData, data: dict[str, Any]) -> dict[str, Any]:
         "location": _location(session, result),
         "patterns_checked": _patterns_checked(result, kind),
         "data": data,
-        "seft_verdict": _verdict(result, kind),
+        "core_stack_verdict": _verdict(result, kind),  # SEFT's result; the LLM calls it CoRE Stack
     }
 
 
 async def make(
     session: SessionData, seft: SeftService, llm: LlmService, settings: Settings
 ) -> LlmOpinion:
-    """One LLM call, retried once. Raises ValueError (bad reply) or AppError (API down)."""
+    """One LLM call, retried once. Raises OpinionSkipped (nothing to review, no LLM call),
+    ValueError (bad reply) or AppError (API down)."""
     assert session.seft_result is not None
+    kind = session.entity.kind
+    if not _patterns_checked(session.seft_result, kind):
+        # e.g. reservoirs and large rivers: SEFT shows them but does not assess them
+        raise OpinionSkipped(NOT_ASSESSED_WATERBODY if kind == "waterbody" else NOTHING_TO_REVIEW)
     data = await seft.entity_data(session.entity, session.seft_result)
-    system = system_prompt(session.language)
+    if not has_data(data, kind):
+        raise OpinionSkipped(NO_DATA_LOADED)
+    system = system_prompt(session.language, kind)
     user = package_json(build_input(session, data))
 
     error: ValueError | None = None
@@ -175,9 +184,17 @@ async def make(
         except ValueError as exc:
             error = exc
             continue
+        found = internal_terms(f"{output.independent_assessment}\n{output.core_stack_review}")
+        if found:
+            error = ValueError(
+                "it contains text the reader must not see ("
+                + "; ".join(found)
+                + "). Write about the place in plain words."
+            )
+            continue
         return LlmOpinion(
             independent_assessment=output.independent_assessment,
-            seft_review=output.seft_review,
+            seft_review=output.core_stack_review,
             provider=llm.provider,
             model=llm.model,
             prompt=OPINION_PROMPT_VERSION,

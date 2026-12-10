@@ -10,7 +10,7 @@ v1 is one FastAPI service that analyses a place selected in KYL with SEFT and le
 - **Analysis:** creating a session runs SEFT's `analyse` and returns its result (patterns, stress groups, questions, interventions, schemes, context). SEFT's public notes already explain each pattern, so the LLM does not write a separate diagnosis.
 - **LLM opinion (optional):** with `options.include_llm_opinion`, an LLM reads SEFT's result and the cached CoRE Stack data behind it and writes two sections: an **independent assessment** (its own reading of the data) and a **SEFT review** (does it agree with SEFT, pattern by pattern). All three entity kinds. Written in the background; the session is `ready` only when the analysis and the opinion are both done. Rewritten after every follow-up.
 - **Follow-up questions:** SEFT's questions are shown under the patterns they affect. Each answer reruns SEFT with all answers so far and returns the full updated analysis plus what changed. No LLM. MWS and waterbody only; a village has no follow-ups.
-- **Questions to the LLM (`/diagnose`):** the user asks a question; the LLM answers it using only the session's SEFT result, the answers given and the last 4 questions with their answers. MWS only for now.
+- **Questions to the LLM (`/diagnose`):** the user asks a question; the LLM answers it from the session's SEFT result, the cached CoRE Stack data behind it (as an equal source, with the field guides), the answers given and the last 4 questions with their answers. Micro-watersheds, waterbodies and villages; not blocks.
 - **LLM providers:** Gemini and Claude behind the same route; the request picks one, or the server default is used.
 - **Access:** KYL's platform key in `X-API-Key`, KYL's user id in `X-User-Id`.
 - **Languages:** English (`en`) and Hindi (`hi`).
@@ -318,7 +318,7 @@ async def structured(system: str, messages: list[tuple[role, text]], output: typ
 
 When the session has an LLM opinion, it is added to the system prompt after the SEFT output, marked as a second view that SEFT overrides.
 
-**Prompts** are files in `app/prompts/`. Each has a version in `app/prompts/__init__.py` (`ANSWER_PROMPT_VERSION`, now `answer-2`; `OPINION_PROMPT_VERSION`, now `opinion-1`), bumped on every change and stored with each answer and opinion. `LANGUAGES` there maps a session's language code to the name used in prompts; a new language is one line there plus its code in `Language`.
+**Prompts** are files in `app/prompts/`. Each has a version in `app/prompts/__init__.py` (`ANSWER_PROMPT_VERSION`, now `answer-5`; `OPINION_PROMPT_VERSION`, now `opinion-5`), bumped on every change and stored with each answer and opinion. `LANGUAGES` there maps a session's language code to the name used in prompts; a new language is one line there plus its code in `Language`.
 
 - `system.md`: the SEFT output, the LLM opinion (secondary) and earlier turns are the only sources, and the SEFT output wins over both; never change statuses, confidences, bands or numbers, or calculate new ones; labels, not ids, in the text; use the field worker's answers; recommend only listed interventions and schemes; Commons Connect only as background; plain words, in `{language}`.
 - `answer.md`: answer under 150 words unless asked for more; explain why from the public notes and signals, and how sure SEFT is; fill `pattern_ids`; set `in_scope` false (and say SEFT does not cover it, and suggest what to ask) for off-topic questions or things SEFT has no data on.
@@ -334,7 +334,7 @@ When the session has an LLM opinion, it is added to the system prompt after the 
 4. **Output:** `OpinionOutput {independent_assessment, seft_review}`, each at most 8,000 characters; the field order makes the model write the independent part first. One retry on an invalid reply.
 5. **When:** on create, as a background job (`OpinionService`, one per session); the GET that finds it finished copies it onto the session and sets `ready`. The job never writes the session itself. On a follow-up, written again before the response (20–60 s). A failure leaves the session `ready` with `llm_opinion_error` set.
 
-**Later:** prompt caching for the fixed system prompt (Claude `cache_control`; check Gemini's cached-token counts); a summary of turns older than the last 4, if users refer back to them; questions on waterbodies and villages.
+**Later:** prompt caching for the fixed system prompt (Claude `cache_control`; check Gemini's cached-token counts); a summary of turns older than the last 4, if users refer back to them.
 
 ## Project structure
 
@@ -394,7 +394,7 @@ docs/
 | 5 | Questions to the LLM: Gemini and Claude providers, prompts, `/diagnose` with the last 4 turns, `pattern_ids`, `in_scope`, retry | Done; not yet run against the real APIs |
 | 6 | LLM opinion on create and after follow-ups, all three entity kinds; `/diagnose` uses it | Done; one real Gemini run on Godda MWS |
 | 7 | Check answers and opinions on real data: run the review set below with Gemini and Claude, in English and Hindi; tune the opinion prompt and length | Next |
-| 8 | `/diagnose` for waterbodies and villages | Next |
+| 8 | `/diagnose` for waterbodies and villages, with the CoRE Stack data | Done |
 | 9 | Postgres: sessions, session end, feedback on answers; downloads as queued jobs | Planned |
 | 10 | Rate limit per user (`rate_limited`), `/ready`, JSON request logs | Planned |
 | 11 | Worker memory cap, SEFT data refresh and disk cleanup | Planned |
@@ -409,7 +409,7 @@ Automated tests never call the network: SEFT and the LLM providers are replaced 
 | --- | --- |
 | `tests/test_api.py` | Auth (401, 400, another user's session → 404); sessions for all three entity kinds and their options; `preparing` → `ready` after a download; one download shared per block; a failed download reports its error and retries on GET; follow-ups report changes, reject unknown answers, and return the full analysis; village follow-ups → `not_supported` |
 | `tests/test_opinion.py` | Flag on → `preparing` then `ready` with the opinion; flag off → no LLM call; LLM failure → `ready` with the error; provider from the options; unconfigured provider → 422; follow-ups and questions blocked while the opinion is written; follow-up writes a new opinion; the input's four parts and language; independent assessment first in the schema; `/diagnose` sees the opinion; reading cached data for an MWS, a waterbody and a village (including `not_downloaded`) |
-| `tests/test_diagnose.py` | Reply shape; `question` required; both turns stored with provider and model; only the last 4 pairs sent; SEFT output sent as compact JSON in the system prompt; provider flag, including switching mid-conversation; unconfigured provider → `provider_unavailable`; MWS only; unknown pattern ids dropped; out-of-scope reply has no patterns; retry with the reason; two failures → `llm_error` and nothing stored; follow-up keeps turns and the next question sees the new answers; Commons Connect only when asked |
+| `tests/test_diagnose.py` | Reply shape; `question` required; both turns stored with provider and model; only the last 4 pairs sent; SEFT output sent as compact JSON in the system prompt; provider flag, including switching mid-conversation; unconfigured provider → `provider_unavailable`; waterbody and village answered with their data; village ids are its MWSs' stress ids; data before the analysis; no data → analysis alone; empty guides left out; field names in an answer sent back once; unknown pattern ids dropped; out-of-scope reply has no patterns; retry with the reason; two failures → `llm_error` and nothing stored; follow-up keeps turns and the next question sees the new answers; Commons Connect only when asked |
 | `tests/test_config.py` | Comma-separated settings, secrets hidden when printed |
 | `tests/test_schemas.py` | Model validation, including entity ids per kind |
 

@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from test_api import HEADERS, PATTERN, WATERBODY, FakeSeft, create
+from test_api import ENTITY, HEADERS, PATTERN, VILLAGE, WATERBODY, FakeSeft, create
 
 from app.config import Settings
 from app.main import create_app
@@ -130,7 +130,7 @@ def test_seft_output_is_compact_json_in_the_system_prompt(
 ) -> None:
     ask(client, session_url(client))
     system, _ = gemini.calls[0]
-    seft_json = system.split("SEFT output:\n", 1)[1]
+    seft_json = system.split("CoRE Stack analysis:\n", 1)[1]
 
     assert PATTERN in seft_json
     assert '", "' not in seft_json and '": ' not in seft_json
@@ -159,11 +159,89 @@ def test_unconfigured_provider_is_refused() -> None:
     assert response.json()["error"]["code"] == "provider_unavailable"
 
 
-def test_only_micro_watersheds_for_now(client: TestClient) -> None:
-    response = ask(client, session_url(client, WATERBODY))
+def test_waterbody_questions_are_answered_with_its_data(
+    client: TestClient, gemini: FakeLlm
+) -> None:
+    gemini.replies = [ChatAnswer(answer="It silts up.", pattern_ids=[PATTERN], in_scope=True)]
+    reply = ask(client, session_url(client, WATERBODY)).json()["reply"]
+    system, _ = gemini.calls[0]
 
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "not_supported"
+    assert reply["pattern_ids"] == [PATTERN]
+    assert '"waterbody":{"area_ored":1.03}' in system
+    assert '"home_mws":{"data":{"hydrological_annual"' in system
+
+
+def test_village_answers_point_at_its_micro_watersheds_stresses(
+    client: TestClient, gemini: FakeLlm
+) -> None:
+    gemini.replies = [
+        ChatAnswer(
+            answer="Water is short.",
+            pattern_ids=["agriculture.water_security", PATTERN],  # PATTERN is not in a village
+            in_scope=True,
+        )
+    ]
+    reply = ask(client, session_url(client, VILLAGE)).json()["reply"]
+    system, _ = gemini.calls[0]
+
+    assert reply["pattern_ids"] == ["agriculture.water_security"]
+    assert '"village":{"total_population":13}' in system
+
+
+def test_data_comes_before_the_analysis(client: TestClient, gemini: FakeLlm) -> None:
+    ask(client, session_url(client))
+    system, _ = gemini.calls[0]
+    data = system.split("CoRE Stack data:\n", 1)[1].split("\n\nCoRE Stack analysis:", 1)[0]
+
+    mws = '{"hydrological_annual":{"annual":{"delta_g":[-192.1,-312.6]}}}'
+    assert data == f'{{"data":{{"mws":{mws},"villages":{{}}}}}}'
+    assert system.index("## Field guide for the micro-watershed data") < system.index(data)
+
+
+def test_no_data_means_the_analysis_alone(client: TestClient, gemini: FakeLlm) -> None:
+    reply = ask(client, session_url(client, ENTITY | {"block": "Bare"}))
+    system, _ = gemini.calls[0]
+
+    assert reply.status_code == 200
+    assert "CoRE Stack data:" not in system and "## Field guide" not in system
+
+
+def test_empty_field_guides_are_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.services.place_data as place_data
+
+    real = place_data.load
+    monkeypatch.setattr(
+        place_data, "load", lambda name: "" if name == "data_waterbody" else real(name)
+    )
+    waterbody = place_data.field_guides("waterbody")
+
+    assert "Field guide for the micro-watershed data" in waterbody
+    assert "`data.home_mws.data`" in waterbody
+    assert "Field guide for the waterbody data" not in waterbody
+
+
+def test_a_written_guide_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.services.place_data as place_data
+
+    real = place_data.load
+    monkeypatch.setattr(
+        place_data,
+        "load",
+        lambda name: "Spread is in ha." if name == "data_waterbody" else real(name),
+    )
+    guides = place_data.field_guides("waterbody")
+
+    assert "## Field guide for the waterbody data" in guides
+    assert "`data.waterbody`" in guides and "Spread is in ha." in guides
+
+
+def test_internal_terms_in_an_answer_are_sent_back(client: TestClient, gemini: FakeLlm) -> None:
+    gemini.replies = [ChatAnswer(answer="delta_g fell.", pattern_ids=[], in_scope=True)]
+    reply = ask(client, session_url(client)).json()["reply"]
+    _, retry = gemini.calls[1]
+
+    assert reply["answer"] == GOOD.answer
+    assert "must not see" in retry[-1][1] and "delta_g" in retry[-1][1]
 
 
 def test_unknown_pattern_ids_are_dropped(client: TestClient, gemini: FakeLlm) -> None:
@@ -177,7 +255,7 @@ def test_unknown_pattern_ids_are_dropped(client: TestClient, gemini: FakeLlm) ->
 
 def test_out_of_scope_reply_has_no_patterns(client: TestClient, gemini: FakeLlm) -> None:
     gemini.replies = [
-        ChatAnswer(answer="SEFT doesn't cover that.", pattern_ids=[PATTERN], in_scope=False)
+        ChatAnswer(answer="CoRE Stack doesn't cover that.", pattern_ids=[PATTERN], in_scope=False)
     ]
     reply = ask(client, session_url(client), question="Will it rain tomorrow?").json()["reply"]
 
@@ -217,7 +295,7 @@ def test_follow_up_keeps_turns_and_next_question_sees_new_answers(
     system, messages = gemini.calls[1]
 
     assert len(messages) == 3  # the first pair, then the new question
-    assert '"answer":"Yes"' in system  # the follow-up answer, as text, in the SEFT output
+    assert '"answer":"Yes"' in system  # the follow-up answer, as text, in CoRE Stack's analysis
 
 
 def test_commons_connect_only_when_asked(client: TestClient, gemini: FakeLlm) -> None:
@@ -225,7 +303,7 @@ def test_commons_connect_only_when_asked(client: TestClient, gemini: FakeLlm) ->
     ask(client, url)
     ask(client, url, include_commons_connect=True)
 
-    first, second = (system.split("SEFT output:\n", 1)[1] for system, _ in gemini.calls)
+    first, second = (system.split("CoRE Stack analysis:\n", 1)[1] for system, _ in gemini.calls)
 
     assert '"commons_connect"' not in first
     assert '"commons_connect"' in second

@@ -1,4 +1,5 @@
-"""Answers a user's question from the session's SEFT result and recent questions."""
+"""Answers a user's question from the session's SEFT result, the CoRE Stack data behind it
+and recent questions."""
 
 import json
 import logging
@@ -9,6 +10,8 @@ from app.config import Settings
 from app.prompts import fill, load
 from app.schemas.api import ChatAnswer, Turn
 from app.services.llm_service import LlmService, Message
+from app.services.place_data import field_guides, has_data, internal_terms
+from app.services.seft_service import SeftService
 from app.sessions.store import SessionData
 
 logger = logging.getLogger(__name__)
@@ -55,19 +58,47 @@ def history(turns: list[Turn], pairs: int) -> list[Message]:
     return [(t.role, t.text) for t in recent]
 
 
-def system_prompt(session: SessionData, package: dict[str, Any]) -> str:
-    """Rules, task, the SEFT output, then the LLM opinion if there is one.
-    Same text for every question until a follow-up."""
-    rules = fill(load("system") + "\n\n" + load("answer"), session.language)
-    prompt = f"{rules}\n\nSEFT output:\n{package_json(package)}"
+def pattern_ids(result: dict[str, Any]) -> set[str]:
+    """Ids an answer may point at: the patterns checked, and for a village the triggered
+    stresses of the micro-watersheds it overlaps."""
+    ids = {p["id"] for p in result.get("pathways") or []}
+    return ids | {
+        s["id"] for m in result.get("mws") or [] for s in m.get("observed_stresses") or []
+    }
+
+
+def system_prompt(
+    session: SessionData, package: dict[str, Any], data: dict[str, Any] | None
+) -> str:
+    """Rules and task, the field guides and CoRE Stack data, the SEFT output (shown as
+    CoRE Stack's analysis), then the LLM opinion if there is one. What changes least comes
+    first; the text stays the same for every question until a follow-up."""
+    prompt = fill(load("system") + "\n\n" + load("answer"), session.language)
+    if data is not None:
+        guides = field_guides(session.entity.kind)
+        if guides:
+            prompt += f"\n\n{guides}"
+        prompt += f"\n\nCoRE Stack data:\n{package_json({'data': data})}"
+    prompt += f"\n\nCoRE Stack analysis:\n{package_json(package)}"
     if session.llm_opinion is not None:
         prompt += (
-            "\n\nLLM opinion (a second view; where it differs from the SEFT output, "
-            "the SEFT output is correct):\n"
+            "\n\nAI opinion (a second view by another model, read from the same data):\n"
             f"Independent assessment:\n{session.llm_opinion.independent_assessment}\n\n"
-            f"Review of SEFT:\n{session.llm_opinion.seft_review}"
+            f"Review of CoRE Stack's analysis:\n{session.llm_opinion.seft_review}"
         )
     return prompt
+
+
+async def place_data(session: SessionData, seft: SeftService) -> dict[str, Any] | None:
+    """The cached CoRE Stack data for the session's place; None if none could be loaded.
+    Questions are still answered from the analysis alone then."""
+    assert session.seft_result is not None
+    try:
+        data = await seft.entity_data(session.entity, session.seft_result)
+    except Exception:
+        logger.exception("could not load CoRE Stack data for session %s", session.session_id)
+        return None
+    return data if has_data(data, session.entity.kind) else None
 
 
 async def answer(
@@ -75,11 +106,13 @@ async def answer(
     question: str,
     include_commons_connect: bool,
     llm: LlmService,
+    seft: SeftService,
     settings: Settings,
 ) -> ChatAnswer:
+    assert session.seft_result is not None
     package = build_package(session, include_commons_connect)
-    known = {p["id"] for p in package.get("pathways", [])}
-    system = system_prompt(session, package)
+    known = pattern_ids(session.seft_result)
+    system = system_prompt(session, package, await place_data(session, seft))
     earlier = history(session.turns, settings.chat_history_turns)
 
     error: ValueError | None = None
@@ -95,6 +128,14 @@ async def answer(
             )
         except ValueError as exc:
             error = exc
+            continue
+        found = internal_terms(reply.answer)
+        if found:
+            error = ValueError(
+                "it contains text the reader must not see ("
+                + "; ".join(found)
+                + "). Write about the place in plain words."
+            )
             continue
         unknown = set(reply.pattern_ids) - known
         if unknown:  # only the frontend uses these, so drop bad ids rather than retry

@@ -187,19 +187,16 @@ async def diagnose(
     session: SessionData,
     request: DiagnoseRequest,
     store: InMemorySessionStore,
+    seft: SeftService,
     providers: LlmProviders,
     settings: Settings,
 ) -> DiagnoseResponse:
     """Answer one question about the session's SEFT result and keep both turns."""
     _reject_block(session, "Questions are")
     _require_ready(session)
-    if session.entity.kind != "mws":
-        raise AppError(
-            "not_supported", 422, "Questions are available for micro-watersheds only for now"
-        )
     llm = providers.get(request.provider)
     reply = await diagnosis.answer(
-        session, request.question, request.include_commons_connect, llm, settings
+        session, request.question, request.include_commons_connect, llm, seft, settings
     )
 
     # Saved only after a good answer, so a failed call leaves no half turn behind

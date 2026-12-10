@@ -5,8 +5,8 @@ Bump a prompt's version on every change to it; each answer and opinion stores th
 
 from pathlib import Path
 
-ANSWER_PROMPT_VERSION = "answer-2"  # system.md + answer.md (/diagnose)
-OPINION_PROMPT_VERSION = "opinion-1"  # opinion.md (LLM opinion on a session)
+ANSWER_PROMPT_VERSION = "answer-5"  # system.md + answer.md (/diagnose)
+OPINION_PROMPT_VERSION = "opinion-5"  # opinion.md (LLM opinion on a session)
 
 # Session language code -> the name used in prompts. A new language needs a line here
 # and its code added to `Language` in app/schemas/api.py.

@@ -135,12 +135,63 @@ def _run_fetch(state: str, district: str, block: str, include: str | None) -> No
 
 def _run_entity_data(entity: dict[str, str], result: dict[str, Any]) -> dict[str, Any]:
     assert _session is not None
-    return entity_data(Path(_session.data_dir) / "raw", entity, result)
+    record = _waterbody_record(entity) if entity["kind"] == "waterbody" else None
+    return entity_data(Path(_session.data_dir) / "raw", entity, result, record)
 
 
-# --- Cached CoRE Stack data for the LLM opinion (plain file reads, no SEFT logic) ---
+def _waterbody_record(entity: dict[str, str]) -> dict[str, Any] | None:
+    """The waterbody's own CoRE Stack record (water spread by year, census details, zone of
+    influence cropping), without SEFT's computed values."""
+    assert _session is not None
+    try:
+        dump = _session.data(
+            "wb",
+            state=entity["state"],
+            district=entity["district"],
+            tehsil=entity["block"],
+            id=entity["uid"],
+            fetch=False,
+            detail=True,
+        )
+    except (CacheMiss, UnknownEntity):
+        return None
+    record = dump.get("zoi")
+    return record if isinstance(record, dict) and record else None
 
-# Datasets with one row per village; every other dataset has one row per micro-watershed
+
+# --- Cached CoRE Stack data for the LLM opinion (file reads, no SEFT logic) ---
+
+# SEFT keeps the whole CoRE Stack answer for a block in this file. Since core-seft 0.5 it
+# deletes the per-dataset JSON files after a download, so this is the file to read.
+RESPONSE_FILE = "_response.json.gz"
+# The micro-watershed datasets the field guide (app/prompts/data_mws.md) describes. The
+# response has more; they are left out until the guide covers them.
+MWS_DATASETS = (
+    "aquifer_vector",
+    "change_detection_degradation",
+    "change_detection_tree_cover_decrease",
+    "change_detection_tree_cover_increase",
+    "change_detection_urbanization",
+    "croppingdrought_kharif",
+    "croppingintensity_annual",
+    "forest_fire",
+    "forest_fringes",
+    "hydrological_annual",
+    "hydrological_seasonal",
+    "lulc_vector",
+    "mws_connectivity",
+    "mws_intersect_villages",
+    "ndvi",
+    "nrega_annual",
+    "restoration_vector",
+    "river",
+    "soge_vector",
+    "soil_health",
+    "surfacewaterbodies_annual",
+    "terrain",
+    "tree_in_grassland",
+)
+# Datasets with one row per village
 VILLAGE_DATASETS = ("antyodaya", "facilities_proximity", "livestock", "social_economic_indicator")
 # Repeated id and name fields, dropped from village rows to save tokens
 _VILLAGE_NOISE = {
@@ -158,6 +209,8 @@ _VILLAGE_NOISE = {
 }
 NOT_DOWNLOADED = "not_downloaded"
 NO_DATA = -9999  # CoRE Stack's "no data" value; sent to the LLM as null
+
+Datasets = dict[str, list[dict[str, Any]]]  # dataset name -> rows
 
 
 def _no_data_to_null(value: Any) -> Any:
@@ -180,10 +233,18 @@ def _block_dir(raw_root: Path, state: str, district: str, block: str) -> Path:
     return raw_root / str(slug(state)) / str(slug(district)) / str(slug(block))
 
 
-def _rows(path: Path) -> list[dict[str, Any]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    rows = data.get("rows") if isinstance(data, dict) else data
-    return [r for r in rows or [] if isinstance(r, dict)]
+def block_datasets(folder: Path) -> Datasets | None:
+    """Every dataset of one block from SEFT's saved CoRE Stack answer; None if not downloaded."""
+    path = folder / RESPONSE_FILE
+    if not path.exists():
+        return None
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        tehsil_data = json.load(f).get("tehsil_data") or {}
+    return {
+        name: [r for r in rows if isinstance(r, dict)]
+        for name, rows in tehsil_data.items()
+        if isinstance(rows, list)
+    }
 
 
 def _row_mws(row: dict[str, Any]) -> str | None:
@@ -192,25 +253,20 @@ def _row_mws(row: dict[str, Any]) -> str | None:
     return str(uid) if uid is not None else None
 
 
-def mws_rows(folder: Path, uid: str) -> dict[str, Any] | str:
-    """Every micro-watershed dataset's rows for one MWS, by dataset name."""
-    if not folder.is_dir():
+def mws_rows(datasets: Datasets | None, uid: str) -> dict[str, Any] | str:
+    """Each guided micro-watershed dataset's rows for one MWS, by dataset name."""
+    if datasets is None:
         return NOT_DOWNLOADED
     out: dict[str, Any] = {}
-    for path in sorted(folder.glob("*.json")):
-        if path.stem in VILLAGE_DATASETS:
-            continue
-        mine = [r for r in _rows(path) if _row_mws(r) == uid]
+    for name in MWS_DATASETS:
+        mine = [r for r in datasets.get(name) or [] if _row_mws(r) == uid]
         if mine:
-            out[path.stem] = mine[0] if len(mine) == 1 else mine
+            out[name] = mine[0] if len(mine) == 1 else mine
     return out
 
 
-def mws_village_ids(folder: Path, uid: str) -> list[str]:
-    path = folder / "mws_intersect_villages.json"
-    if not path.exists():
-        return []
-    for row in _rows(path):
+def mws_village_ids(datasets: Datasets | None, uid: str) -> list[str]:
+    for row in (datasets or {}).get("mws_intersect_villages") or []:
         if _row_mws(row) == uid:
             ids = row.get("village_ids") or []
             if isinstance(ids, str):  # stored as a JSON list in a string
@@ -219,15 +275,12 @@ def mws_village_ids(folder: Path, uid: str) -> list[str]:
     return []
 
 
-def village_rows(folder: Path, village_ids: list[str]) -> dict[str, dict[str, Any]]:
+def village_rows(datasets: Datasets | None, village_ids: list[str]) -> dict[str, dict[str, Any]]:
     """village_id -> {dataset name -> that village's row}."""
     wanted = set(village_ids)
     out: dict[str, dict[str, Any]] = {}
     for name in VILLAGE_DATASETS:
-        path = folder / f"{name}.json"
-        if not path.exists():
-            continue
-        for row in _rows(path):
+        for row in (datasets or {}).get(name) or []:
             village_id = str(row.get("village_id"))
             if village_id in wanted:
                 clean = {k: v for k, v in row.items() if k not in _VILLAGE_NOISE}
@@ -235,49 +288,49 @@ def village_rows(folder: Path, village_ids: list[str]) -> dict[str, dict[str, An
     return out
 
 
-def waterbody_rows(folder: Path, waterbody_id: str) -> dict[str, Any] | str:
-    path = folder / "swb_layers.json.gz"
-    if not path.exists():
-        return NOT_DOWNLOADED
-    with gzip.open(path, "rt", encoding="utf-8") as f:
-        layers = json.load(f)
+def entity_data(
+    raw_root: Path,
+    entity: dict[str, str],
+    result: dict[str, Any],
+    waterbody_record: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The cached CoRE Stack data the LLM opinion is based on, for one entity.
+    `waterbody_record` is the waterbody's own CoRE Stack record, read through SEFT
+    (SEFT no longer keeps the waterbody layer file)."""
+    loaded: dict[Path, Datasets | None] = {}
 
-    def find(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-        return next((r for r in rows if str(r.get("UID") or r.get("wb_id")) == waterbody_id), None)
+    def datasets(block: str) -> Datasets | None:
+        folder = _block_dir(raw_root, entity["state"], entity["district"], block)
+        if folder not in loaded:
+            loaded[folder] = block_datasets(folder)
+        return loaded[folder]
 
-    return {
-        "waterbody": find(layers.get("waterbodies") or []),
-        "zone_of_influence": find(layers.get("zoi") or []),
-    }
-
-
-def entity_data(raw_root: Path, entity: dict[str, str], result: dict[str, Any]) -> dict[str, Any]:
-    """The cached CoRE Stack data the LLM opinion is based on, for one entity."""
-    folder = _block_dir(raw_root, entity["state"], entity["district"], entity["block"])
     uid = entity["uid"]
+    own = datasets(entity["block"])
     if entity["kind"] == "mws":
         return _no_data_dict(
             {
-                "mws": mws_rows(folder, uid),
-                "villages": village_rows(folder, mws_village_ids(folder, uid)),
+                "mws": mws_rows(own, uid),
+                "villages": village_rows(own, mws_village_ids(own, uid)),
             }
         )
     if entity["kind"] == "waterbody":
         home = (result.get("identity") or {}).get("home_mws")
         return _no_data_dict(
             {
-                "waterbody": waterbody_rows(folder, uid),
-                "home_mws": {"uid": home, "data": mws_rows(folder, str(home))} if home else None,
+                "waterbody": waterbody_record if waterbody_record else NOT_DOWNLOADED,
+                "home_mws": {"uid": home, "data": mws_rows(own, str(home))} if home else None,
             }
         )
     # village: its own records, plus each micro-watershed it overlaps (maybe in another block)
-    overlaps = []
-    for m in result.get("mws") or []:
-        mws_folder = _block_dir(
-            raw_root, entity["state"], entity["district"], m.get("tehsil") or entity["block"]
-        )
-        overlaps.append({"uid": m["uid"], "data": mws_rows(mws_folder, str(m["uid"]))})
-    return _no_data_dict({"village": village_rows(folder, [uid]).get(uid, {}), "mws": overlaps})
+    overlaps = [
+        {
+            "uid": m["uid"],
+            "data": mws_rows(datasets(m.get("tehsil") or entity["block"]), str(m["uid"])),
+        }
+        for m in result.get("mws") or []
+    ]
+    return _no_data_dict({"village": village_rows(own, [uid]).get(uid, {}), "mws": overlaps})
 
 
 # --- Runs in the API process ---

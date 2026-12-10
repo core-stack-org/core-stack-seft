@@ -227,10 +227,11 @@ class Versions(BaseModel):
 
 class OpinionOutput(BaseModel):
     """What the LLM must return for an opinion. Field order matters: models write JSON fields
-    in schema order, so the independent assessment is written before the SEFT review."""
+    in schema order, so the independent assessment is written before the review. The LLM
+    knows SEFT's result as CoRE Stack's analysis; make() maps core_stack_review to seft_review."""
 
     independent_assessment: str = Field(max_length=8000)  # markdown
-    seft_review: str = Field(max_length=8000)  # markdown
+    core_stack_review: str = Field(max_length=8000)  # markdown
 
 
 class LlmOpinion(BaseModel):

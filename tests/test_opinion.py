@@ -15,15 +15,19 @@ from test_api import ENTITY, HEADERS, FakeSeft
 
 from app.config import Settings
 from app.main import create_app
-from app.schemas.api import ChatAnswer, OpinionOutput
+from app.schemas.api import ChatAnswer, Entity, OpinionOutput
 from app.services.llm_providers import LlmProviders
 from app.services.llm_service import Message
+from app.services.opinion import NO_DATA_LOADED, NOT_ASSESSED_WATERBODY
 from app.services.opinion_service import OPINION_FAILED
+from app.services.opinion_service import write as write_opinion
+from app.services.place_data import internal_terms
 from app.services.seft_service import NOT_DOWNLOADED, entity_data
+from app.sessions.store import SessionData
 
 
 def opinion_output(n: int) -> OpinionOutput:
-    return OpinionOutput(independent_assessment=f"Own view {n}", seft_review=f"Review {n}")
+    return OpinionOutput(independent_assessment=f"Own view {n}", core_stack_review=f"Review {n}")
 
 
 class FakeLlm:
@@ -120,7 +124,7 @@ def test_opinion_is_ready_together_with_the_analysis(client: TestClient, gemini:
         "seft_review": "Review 1",
         "provider": "gemini",
         "model": "gemini-test-model",
-        "prompt": "opinion-1",
+        "prompt": "opinion-5",
     }
     assert len(gemini.opinion_calls) == 1
 
@@ -223,10 +227,15 @@ def test_opinion_input_has_four_parts_and_the_language(client: TestClient, gemin
     system, messages = gemini.opinion_calls[0]
     sent = json.loads(messages[0][1])
 
-    assert list(sent) == ["data", "location", "patterns_checked", "seft_verdict"]  # sorted keys
+    assert list(sent) == [
+        "core_stack_verdict",
+        "data",
+        "location",
+        "patterns_checked",
+    ]  # sorted keys
     assert sent["patterns_checked"] == ["Over-extraction", "Soil erosion"]
     assert sent["location"]["kind"] == "mws"
-    pattern = sent["seft_verdict"]["patterns"][0]
+    pattern = sent["core_stack_verdict"]["patterns"][0]
     assert (pattern["label"], pattern["status"], pattern["confidence"]) == (
         "Over-extraction",
         "triggered",
@@ -235,13 +244,13 @@ def test_opinion_input_has_four_parts_and_the_language(client: TestClient, gemin
     assert sent["data"]["mws"]["hydrological_annual"]
     assert "Hindi" in system and "{language}" not in system
     assert "## Field guide for the micro-watershed data" in system
-    assert "## hydrological_annual" in system and "data.home_mws.data" in system
+    assert "## hydrological_annual" in system and "the data in `data.mws`" in system
 
 
 def test_independent_assessment_comes_first_in_the_schema() -> None:
     fields = list(OpinionOutput.model_json_schema()["properties"])
 
-    assert fields == ["independent_assessment", "seft_review"]
+    assert fields == ["independent_assessment", "core_stack_review"]
 
 
 def test_diagnose_sees_the_opinion(client: TestClient, gemini: FakeLlm) -> None:
@@ -250,47 +259,40 @@ def test_diagnose_sees_the_opinion(client: TestClient, gemini: FakeLlm) -> None:
     client.post(f"/v1/sessions/{session_id}/diagnose", json={"question": "Why?"}, headers=HEADERS)
     system, _ = gemini.answer_calls[0]
 
-    assert "LLM opinion (a second view" in system
+    assert "AI opinion (a second view" in system
     assert "Own view 1" in system and "Review 1" in system
 
 
 # --- Reading the cached CoRE Stack data ---
 
 
-def write_rows(folder: Path, name: str, rows: list[dict[str, Any]]) -> None:
+def write_response(folder: Path, datasets: dict[str, list[dict[str, Any]]]) -> None:
+    """SEFT 0.5's cache: one gzipped CoRE Stack answer per block, no per-dataset files."""
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{name}.json").write_text(json.dumps({"rows": rows}))
+    with gzip.open(folder / "_response.json.gz", "wt") as f:
+        json.dump({"state": "x", "tehsil_data": datasets}, f)
 
 
 @pytest.fixture
 def raw_root(tmp_path: Path) -> Path:
-    """A tiny SEFT cache: two micro-watersheds in one block, two villages, one waterbody."""
-    block = tmp_path / "jharkhand" / "godda" / "basantrai"
-    write_rows(
-        block,
-        "hydrological_annual",
-        [
-            {"metadata": {"uid": "12_1"}, "annual": {"delta_g": [-192.1]}},
-            {"metadata": {"uid": "12_2"}, "annual": {"delta_g": [10.0]}},
-        ],
+    """A tiny SEFT cache: two micro-watersheds in one block, two villages."""
+    write_response(
+        tmp_path / "jharkhand" / "godda" / "basantrai",
+        {
+            "hydrological_annual": [
+                {"metadata": {"uid": "12_1"}, "annual": {"delta_g": [-192.1]}},
+                {"metadata": {"uid": "12_2"}, "annual": {"delta_g": [10.0]}},
+            ],
+            "terrain": [{"uid": "12_1", "terrain_description": "Plain", "x": -9999}],
+            "nrega_annual": [{"metadata": {"mws_id": "12_1"}, "annual": {"x": [1]}}],
+            "mws_intersect_villages": [{"mws_uid": "12_1", "village_ids": "[101, 102]"}],
+            "canopy_height": [{"uid": "12_1", "height": 9}],  # not in the field guide
+            "livestock": [
+                {"village_id": 101, "village_name": "A", "tehsil_name": "Basantrai", "cattle": 4},
+                {"village_id": 999, "village_name": "Far away", "cattle": 9},
+            ],
+        },
     )
-    write_rows(block, "terrain", [{"uid": "12_1", "terrain_description": "Plain", "x": -9999}])
-    write_rows(block, "nrega_annual", [{"metadata": {"mws_id": "12_1"}, "annual": {"x": [1]}}])
-    write_rows(block, "mws_intersect_villages", [{"mws_uid": "12_1", "village_ids": "[101, 102]"}])
-    write_rows(
-        block,
-        "livestock",
-        [
-            {"village_id": 101, "village_name": "A", "tehsil_name": "Basantrai", "cattle": 4},
-            {"village_id": 999, "village_name": "Far away", "cattle": 9},
-        ],
-    )
-    layers = {
-        "waterbodies": [{"UID": "555", "total_area": 1.0}],
-        "zoi": [{"UID": "555", "k_mean": 49.0}],
-    }
-    with gzip.open(block / "swb_layers.json.gz", "wt") as f:
-        json.dump(layers, f)
     return tmp_path
 
 
@@ -307,6 +309,7 @@ def place(kind: str, uid: str) -> dict[str, str]:
 def test_mws_data_has_its_rows_and_its_villages(raw_root: Path) -> None:
     data = entity_data(raw_root, place("mws", "12_1"), {})
 
+    # Only datasets the field guide covers
     assert set(data["mws"]) == {
         "hydrological_annual",
         "terrain",
@@ -320,14 +323,21 @@ def test_mws_data_has_its_rows_and_its_villages(raw_root: Path) -> None:
     }
 
 
-def test_waterbody_data_has_its_layers_and_its_home_mws(raw_root: Path) -> None:
+def test_waterbody_data_has_its_record_and_its_home_mws(raw_root: Path) -> None:
     result = {"identity": {"home_mws": "12_2"}}
-    data = entity_data(raw_root, place("waterbody", "555"), result)
+    record = {"UID": "555", "k_17-18": 88.6, "area_ored": -9999}
 
-    assert data["waterbody"]["waterbody"]["total_area"] == 1.0
-    assert data["waterbody"]["zone_of_influence"]["k_mean"] == 49.0
+    data = entity_data(raw_root, place("waterbody", "555"), result, record)
+
+    assert data["waterbody"] == {"UID": "555", "k_17-18": 88.6, "area_ored": None}
     assert data["home_mws"]["uid"] == "12_2"
     assert data["home_mws"]["data"]["hydrological_annual"]["annual"]["delta_g"] == [10.0]
+
+
+def test_waterbody_without_its_record_is_marked(raw_root: Path) -> None:
+    data = entity_data(raw_root, place("waterbody", "555"), {"identity": {}})
+
+    assert data == {"waterbody": NOT_DOWNLOADED, "home_mws": None}
 
 
 def test_village_data_marks_mws_in_blocks_not_downloaded(raw_root: Path) -> None:
@@ -339,3 +349,120 @@ def test_village_data_marks_mws_in_blocks_not_downloaded(raw_root: Path) -> None
     assert data["village"]["livestock"]["cattle"] == 4
     assert data["mws"][0]["data"]["terrain"]["terrain_description"] == "Plain"
     assert data["mws"][1] == {"uid": "7_9", "data": NOT_DOWNLOADED}
+
+
+# --- When no opinion is written, and checking the text ---
+
+
+class DataSeft:
+    """Gives fixed data for the opinion."""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self.data = data
+        self.calls = 0
+
+    async def entity_data(self, entity: Any, result: dict[str, Any]) -> dict[str, Any]:
+        self.calls += 1
+        return self.data
+
+
+class ScriptedLlm(FakeLlm):
+    """Returns the given opinions in turn."""
+
+    def __init__(self, *texts: str) -> None:
+        super().__init__("gemini")
+        self.texts = list(texts)
+
+    async def structured(
+        self, system: str, messages: list[Message], output: Any, max_tokens: int
+    ) -> Any:
+        self.opinion_calls.append((system, messages))
+        text = self.texts.pop(0)
+        return OpinionOutput(
+            independent_assessment=text, core_stack_review="CoRE Stack fits the data."
+        )
+
+
+def session_for(kind: str, result: dict[str, Any]) -> SessionData:
+    ids = {"mws": {"mws_id": "12_1"}, "waterbody": {"waterbody_id": "376632"}}[kind]
+    entity = Entity(kind=kind, state="Odisha", district="Anugul", block="Anugul", **ids)
+    return SessionData(user_id="u", entity=entity, language="en", seft_result=result)
+
+
+SETTINGS = Settings(_env_file=None)
+MWS_DATA = {"mws": {"hydrological_annual": {"annual": {"delta_g": [-1.0]}}}, "villages": {}}
+
+
+def write_now(session: SessionData, seft: DataSeft, llm: FakeLlm) -> tuple[Any, str | None]:
+    return asyncio.run(write_opinion(session, seft, llm, SETTINGS))  # type: ignore[arg-type]
+
+
+def test_unassessed_waterbody_gets_no_llm_call() -> None:
+    session = session_for("waterbody", {"pathways": [], "identity": {"type": "reservoir"}})
+    seft, llm = DataSeft(MWS_DATA), ScriptedLlm()
+
+    opinion, error = write_now(session, seft, llm)
+
+    assert opinion is None and error == NOT_ASSESSED_WATERBODY
+    assert seft.calls == 0 and llm.opinion_calls == []
+
+
+def test_place_without_data_gets_no_llm_call() -> None:
+    session = session_for("mws", {"pathways": [{"label": "Over-extraction"}]})
+    llm = ScriptedLlm()
+
+    opinion, error = write_now(session, DataSeft({"mws": NOT_DOWNLOADED, "villages": {}}), llm)
+
+    assert opinion is None and error == NO_DATA_LOADED
+    assert llm.opinion_calls == []
+
+
+def test_internal_terms_are_sent_back_once() -> None:
+    session = session_for("mws", {"pathways": [{"label": "Over-extraction"}]})
+    llm = ScriptedLlm("data.home_mws is empty, so I cannot judge.", "The water table fell.")
+
+    opinion, error = write_now(session, DataSeft(MWS_DATA), llm)
+
+    assert error is None and opinion.independent_assessment == "The water table fell."
+    retry = llm.opinion_calls[1][1][0][1]
+    assert "must not see" in retry and "data.home_mws" in retry
+
+
+def test_internal_terms_twice_means_no_opinion() -> None:
+    session = session_for("mws", {"pathways": [{"label": "Over-extraction"}]})
+    llm = ScriptedLlm("The JSON is empty.", "s_soge_stage is high.")
+
+    opinion, error = write_now(session, DataSeft(MWS_DATA), llm)
+
+    assert opinion is None and error == OPINION_FAILED
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "data.mws has no rows",
+        "The s_soge_stage signal",
+        "groundwater.over_extraction is triggered",
+        "The JSON has no values",
+        "The pond records were not downloaded",
+        "SEFT triggers this pattern",
+        "The micro-watershed 12_313813 is stressed",
+    ],
+)
+def test_internal_terms_are_found(text: str) -> None:
+    assert internal_terms(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Groundwater fell in all 8 years, i.e. 2017 to 2024 (-192 to -387 mm).",
+        "Fertiliser input is low; see the micro-watershed downstream (12% of the village).",
+        "CoRE Stack's finding fits the data. There is no groundwater data for this area.",
+        "*Kharif* drought hit in 2019, e.g. 6 weeks of moderate drought.",
+        "I disagree on the bank distance: the branch is about 4 km away.",
+        "We agree with CoRE Stack; our reading of my figures is the same.",
+    ],
+)
+def test_plain_text_passes(text: str) -> None:
+    assert internal_terms(text) == []

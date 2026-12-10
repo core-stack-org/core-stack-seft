@@ -27,7 +27,7 @@ The examples are real responses from micro-watershed `12_313813` and block Basan
       status "preparing"  → poll GET /v1/sessions/{id} until "ready" or "failed"  (section 4)
       status "failed"     → show the error, offer "Try again"                     (section 4)
 2. POST /v1/sessions/{id}/follow-ups  optional, repeatable: answer SEFT's questions → updated analysis
-3. POST /v1/sessions/{id}/diagnose    optional, repeatable: ask a question → AI answer (MWS only)
+3. POST /v1/sessions/{id}/diagnose    optional, repeatable: ask a question → AI answer (MWS, waterbody, village)
 4. GET  /v1/sessions/{id}             any time: full session, including all questions and answers asked so far
 ```
 
@@ -291,7 +291,7 @@ Answers one or more of the questions in `analysis.questions`. The server reruns 
 
 ### 3.4 `POST /v1/sessions/{session_id}/diagnose`: ask the AI a question
 
-Answers a free-text question about the place, using only SEFT's analysis of it, the follow-up answers given, and the last 4 questions and answers of this session. **Micro-watershed sessions only for now.**
+Answers a free-text question about a micro-watershed, waterbody or village. The AI uses CoRE Stack's analysis of the place, the CoRE Stack data behind it (yearly water balance, cropping, drought, land use, groundwater, soil, surface water, village census and Antyodaya records, …), the follow-up answers given, the LLM opinion if the session has one, and the last 4 questions and answers. The analysis and the data count equally: the AI may quote values from the data, work out simple figures from it, and say where the data does not fit the analysis. If the data for the place cannot be loaded, it answers from the analysis alone. Not available for blocks.
 
 **Slow:** an answer usually takes 5–30 seconds (server timeout 60 s, with retries). Show a loader, set the client timeout to at least 120 s, and **do not let the user send another question on the same session until the answer arrives**.
 
@@ -326,29 +326,29 @@ Answers a free-text question about the place, using only SEFT's analysis of it, 
 
 - `answer`: markdown. Render it as markdown.
 - `turn_index`: 1 for the session's first question, then 2, 3, ….
-- `pattern_ids`: ids from `analysis.patterns[].id` that the answer is about. Use them to highlight or link those patterns. May be empty.
-- `in_scope`: `false` when the question is off-topic or SEFT has no data on it (e.g. weather forecasts, prices). The answer then says so politely and `pattern_ids` is empty. Show a hint such as "Try asking about water, soil, crops or schemes here".
+- `pattern_ids`: what the answer is about, to highlight or link. For an MWS or a waterbody: ids from `analysis.patterns[].id`. For a village: ids from `analysis.village.mws[].triggered_stresses[].id` (the same id may appear under several micro-watersheds). May be empty.
+- `in_scope`: `false` when the question is off-topic or neither the analysis nor the data covers it (e.g. weather forecasts, prices). The answer then says so politely and `pattern_ids` is empty. Show a hint such as "Try asking about water, soil, crops or schemes here".
 
-**Errors:** `422 validation_error` (missing or empty `question`, unknown `provider`), `422 not_supported` (session is not an MWS, e.g. a waterbody, village or block), `422 provider_unavailable` (that AI provider is not configured on the server; retry without `provider`), `409 district_preparing`, `502 llm_error` (the AI could not answer; let the user retry; nothing was saved), `404 session_not_found`.
+**Errors:** `422 validation_error` (missing or empty `question`, unknown `provider`), `422 not_supported` (block session), `422 provider_unavailable` (that AI provider is not configured on the server; retry without `provider`), `409 district_preparing`, `502 llm_error` (the AI could not answer; let the user retry; nothing was saved), `404 session_not_found`.
 
 ### 3.5 The LLM opinion (`analysis.llm_opinion`)
 
 Present only for sessions created with `options.include_llm_opinion: true`. An AI model reads SEFT's result and the CoRE Stack data behind it (yearly water balance, cropping, drought, land use, groundwater, soil, surface water, village census and Antyodaya records, …) and writes two sections:
 
 - `independent_assessment`: the model's own reading of the data, with its own judgement of what counts as a problem, for each pattern SEFT checks.
-- `seft_review`: whether the model agrees with SEFT, pattern by pattern, and whether SEFT's thresholds suit this place.
+- `seft_review`: whether the model agrees with the analysis, pattern by pattern, and whether its thresholds suit this place. The field keeps its name, but the text calls the analysis "CoRE Stack" and never names SEFT.
 
-Both are markdown, a few hundred words each, in the session's `language`. Render them as markdown in two collapsible blocks, for example "SEFT review" and "Independent assessment". SEFT's analysis stays the source of truth; label the opinion as a second view from an AI model.
+Both are markdown, a few hundred words each, in the session's `language`. Render them as markdown in two collapsible blocks, for example "Review of CoRE Stack's analysis" and "Independent assessment". SEFT's analysis stays the source of truth; label the opinion as a second view from an AI model.
 
 ```json
 "analysis": {
   "...": "the usual analysis fields",
   "llm_opinion": {
     "independent_assessment": "This micro-watershed in Godda district receives moist sub-humid rainfall … Groundwater storage change was negative in all years from 2017 to 2024 …",
-    "seft_review": "Overall, SEFT's verdicts align well with … We agree with the 'triggered' status for Groundwater over-extraction, as …",
+    "seft_review": "Overall, CoRE Stack's verdicts align well with … I agree with the 'triggered' status for Groundwater over-extraction, as …",
     "provider": "gemini",
     "model": "gemini-3.5-flash-lite",
-    "prompt": "opinion-1"
+    "prompt": "opinion-5"
   },
   "llm_opinion_available": true,
   "llm_opinion_error": null
@@ -668,10 +668,10 @@ interface Analysis {
 
 interface LlmOpinion {
   independent_assessment: string; // markdown: the AI's own reading of the data
-  seft_review: string;            // markdown: does the AI agree with SEFT, pattern by pattern
+  seft_review: string;            // markdown: does the AI agree with the analysis (called CoRE Stack), pattern by pattern
   provider: string;               // "gemini" | "claude"
   model: string;
-  prompt: string;                 // prompt version, e.g. "opinion-1"
+  prompt: string;                 // prompt version, e.g. "opinion-5"
 }
 
 interface StressGroup {
@@ -970,7 +970,7 @@ Switch on `error.code`; `message` is human-readable and may change.
 | `entity_not_found` | 404 | No such MWS, waterbody or village in that block, or no such block in that district | Tell the user the place was not found |
 | `district_preparing` | 409 | Session is not `ready` yet (data downloading or LLM opinion being written) | Keep polling (section 4) |
 | `invalid_answer` | 422 | Follow-up answer refers to an unknown question or option, or repeats a question | Refresh questions from the latest analysis |
-| `not_supported` | 422 | `/diagnose` on a waterbody, village or block session, or follow-ups on a block | Hide the question box (and, for blocks, follow-ups) for these sessions |
+| `not_supported` | 422 | `/diagnose` or follow-ups on a block session | Hide the question box and follow-ups for blocks |
 | `provider_unavailable` | 422 | The chosen AI provider is not configured | Retry without `provider` |
 | `llm_error` | 502 | The AI could not answer | Show "Couldn't get an answer, try again"; nothing was saved |
 | `seft_error` | 500 | The analysis engine failed | Show a generic error |

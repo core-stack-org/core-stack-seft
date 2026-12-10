@@ -286,7 +286,15 @@ class FakeSeft:
         return seft_result(0.5 if answers else 0.74)
 
     async def entity_data(self, entity: Any, result: dict[str, Any]) -> dict[str, Any]:
-        return {"mws": {"hydrological_annual": {"annual": {"delta_g": [-192.1, -312.6]}}}}
+        """Cached CoRE Stack data in the shape SeftService gives for each kind; none for "Bare"."""
+        mws = {"hydrological_annual": {"annual": {"delta_g": [-192.1, -312.6]}}}
+        if entity.block == "Bare":
+            return {"mws": "not_downloaded", "villages": {}}
+        if entity.kind == "waterbody":
+            return {"waterbody": {"area_ored": 1.03}, "home_mws": {"uid": "12_317253", "data": mws}}
+        if entity.kind == "village":
+            return {"village": {"total_population": 13}, "mws": [{"uid": "7_12268", "data": mws}]}
+        return {"mws": mws, "villages": {}}
 
 
 @pytest.fixture

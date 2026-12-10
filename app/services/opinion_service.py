@@ -36,6 +36,9 @@ async def write(
     the session, which still has SEFT's result."""
     try:
         return await opinion.make(session, seft, llm, settings), None
+    except opinion.OpinionSkipped as exc:
+        logger.info("No LLM opinion for session %s: %s", session.session_id, exc)
+        return None, str(exc)
     except (ValueError, AppError):
         logger.exception("LLM opinion failed for session %s", session.session_id)
         return None, OPINION_FAILED
