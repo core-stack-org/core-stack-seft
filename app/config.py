@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     # LLM: shared
     llm_default_provider: Literal["gemini", "claude"] = "gemini"  # used when /diagnose names none
     llm_max_tokens_chat: int = 4000  # per answer; Gemini counts its thinking tokens in this too
-    llm_max_tokens_opinion: int = 8000  # one opinion (two sections) plus Gemini's thinking
+    llm_max_tokens_opinion: int = 16000  # one opinion (two sections) plus Gemini's thinking
     llm_timeout_s: int = 60
     chat_history_turns: int = 4  # earlier question+answer pairs sent with each new question
 

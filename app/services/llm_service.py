@@ -72,7 +72,9 @@ class ClaudeLlm:
     ) -> T:
         started = time.monotonic()
         try:
-            response = await self._client.beta.messages.parse(
+            # The raw response, so the stop reason is read before the reply is parsed: a reply
+            # cut off by max_tokens would otherwise surface only as "Invalid JSON: EOF ..."
+            raw = await self._client.beta.messages.with_raw_response.parse(
                 model=self.model,
                 max_tokens=max_tokens,
                 system=system,
@@ -83,20 +85,33 @@ class ClaudeLlm:
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
             )
+            body = await raw.json()
         except anthropic.APIError as exc:
             raise _unreachable("Claude", exc) from exc
+        if not isinstance(body, dict):
+            raise ValueError("the API returned an unexpected response")
+        usage = body.get("usage") or {}
+        stop = body.get("stop_reason")
         logger.info(
             "llm call provider=claude model=%s input_tokens=%s output_tokens=%s "
             "seconds=%.1f stop=%s",
-            response.model,
-            response.usage.input_tokens,
-            response.usage.output_tokens,
+            body.get("model"),
+            usage.get("input_tokens"),
+            usage.get("output_tokens"),
             time.monotonic() - started,
-            response.stop_reason,
+            stop,
         )
-        parsed = response.parsed_output
-        if response.stop_reason != "end_turn" or parsed is None:
-            raise ValueError(f"the model stopped with {response.stop_reason!r}")
+        if stop == "max_tokens":
+            raise ValueError(
+                f"the model used all {max_tokens} output tokens (thinking included) "
+                "before finishing its reply"
+            )
+        if stop != "end_turn":
+            raise ValueError(f"the model stopped with {stop!r}")
+        # A complete reply that does not fit `output` raises ValidationError (a ValueError)
+        parsed = (await raw.parse()).parsed_output
+        if parsed is None:
+            raise ValueError("the model's reply had no structured output")
         result: T = parsed
         return result
 

@@ -1,0 +1,15 @@
+services:
+  ask-api:
+    build: .
+    image: ask-core-stack:dev
+    env_file: .env
+    environment:
+      CORE_SEFT_DATA: /data        # overrides the local path in .env
+    volumes:
+      - seft-data:/data            # downloaded SEFT data survives restarts
+    ports:
+      - "127.0.0.1:8000:8000"      # only nginx on this machine can reach it
+    restart: unless-stopped
+
+volumes:
+  seft-data:
