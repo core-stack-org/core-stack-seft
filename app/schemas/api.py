@@ -337,11 +337,16 @@ class BlockAnalysis(BaseModel):
     versions: Versions
 
 
+class BlockPatternMws(BaseModel):
+    id: str  # micro-watershed id, usable as Entity.mws_id
+    intensity: float | None = Field(default=None, ge=0, le=100)  # of the stress in this MWS
+
+
 class BlockPatternStress(BaseModel):
     id: str  # stress group, as in BlockAnalysis.observed_stresses
     label: str
     n_mws: int
-    mws_ids: list[str]  # the block's micro-watersheds where this stress is triggered
+    mws: list[BlockPatternMws]  # the block's micro-watersheds where this stress is triggered
 
 
 class BlockPatterns(BaseModel):

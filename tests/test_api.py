@@ -256,8 +256,18 @@ def block_patterns_result() -> dict[str, Any]:
     )
 
 
-WATER = {"id": "agriculture.water_security", "label": "Water security", "status": "triggered"}
-SOIL = {"id": "agriculture.land_soil", "label": "Land and soil", "status": "triggered"}
+WATER = {
+    "id": "agriculture.water_security",
+    "label": "Water security",
+    "status": "triggered",
+    "intensity": 55.8,
+}
+SOIL = {
+    "id": "agriculture.land_soil",
+    "label": "Land and soil",
+    "status": "triggered",
+    "intensity": 36.0,
+}
 
 
 class FakeSeft:

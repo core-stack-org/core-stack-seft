@@ -370,7 +370,7 @@ When the opinion failed, the session is still `ready` with SEFT's full analysis:
 A session for a whole block. Send the state, district and block names (no id) and a `type`:
 
 - `"analysis"`: SEFT's summary of the block, in `block_analysis`.
-- `"patterns"`: for each stress, the ids of the block's micro-watersheds where it is triggered, in `block_patterns`.
+- `"patterns"`: for each stress, the block's micro-watersheds where it is triggered and its intensity in each, in `block_patterns`.
 
 ```json
 {
@@ -471,13 +471,25 @@ A session for a whole block. Send the state, district and block names (no id) an
         "id": "agriculture.land_soil",
         "label": "Land degradation and soil issues",
         "n_mws": 8,
-        "mws_ids": ["12_316981", "12_317826", "12_318701", "12_319058", "12_319491", "12_319749", "12_328163", "12_332893"]
+        "mws": [
+          { "id": "12_316981", "intensity": 36.0 },
+          { "id": "12_317826", "intensity": 37.1 },
+          { "id": "12_318701", "intensity": 38.0 },
+          { "id": "12_319058", "intensity": 35.0 },
+          { "id": "12_319491", "intensity": 33.0 },
+          { "id": "12_319749", "intensity": 25.0 },
+          { "id": "12_328163", "intensity": 28.1 },
+          { "id": "12_332893", "intensity": 30.0 }
+        ]
       },
       {
-        "id": "socio_economic.vulnerability",
-        "label": "Multi-dimensional vulnerability",
+        "id": "agriculture.waterbody",
+        "label": "Waterbody issues",
         "n_mws": 2,
-        "mws_ids": ["12_313813", "12_333040"]
+        "mws": [
+          { "id": "12_313813", "intensity": 40.0 },
+          { "id": "12_315443", "intensity": 60.5 }
+        ]
       }
     ],
     "versions": { "library": "0.5.5", "knowledge": "0.5.5" }
@@ -488,7 +500,8 @@ A session for a whole block. Send the state, district and block names (no id) an
 
 - `n_mws` at the top is the number of micro-watersheds in the block; in each stress it is the number where that stress is triggered.
 - Only stresses triggered in at least one micro-watershed are listed, most micro-watersheds first.
-- Each `mws_ids` value can be used as `mws_id` to open an MWS session for that micro-watershed.
+- `mws` lists the micro-watersheds in SEFT's order, not sorted by intensity. Each `id` can be used as `mws_id` to open an MWS session for that micro-watershed.
+- `intensity` is how strong the stress is in that micro-watershed, 0 to 100, as SEFT gives it (the same value as `triggered_stresses[].intensity` in a village session).
 
 ## 4. Polling a `preparing` session
 
@@ -848,7 +861,10 @@ interface BlockPatterns {
     id: string;                 // same ids as BlockStress.id
     label: string;
     n_mws: number;              // micro-watersheds where it is triggered
-    mws_ids: string[];          // those micro-watersheds; usable as Entity.mws_id
+    mws: {
+      id: string;               // a micro-watershed where it is triggered; usable as Entity.mws_id
+      intensity: number | null; // of this stress there, 0 to 100
+    }[];                        // in SEFT's order, not sorted
   }[];                          // most micro-watersheds first
   versions: { library: string; knowledge: string };
 }
@@ -987,7 +1003,7 @@ Switch on `error.code`; `message` is human-readable and may change.
 - [ ] Show `analysis.llm_opinion` as two markdown blocks labelled as an AI second view; when `llm_opinion_available` is false and `llm_opinion_error` is set, show the error there instead.
 - [ ] With the opinion on, show a loader on follow-ups and use a client timeout of at least 120 s.
 - [ ] Show the question box for `kind: "mws"` sessions only, and no follow-ups for `kind: "tehsil"`.
-- [ ] For a block, send `type: "analysis"` or `"patterns"`; link each id in `block_patterns.stresses[].mws_ids` to an MWS session.
+- [ ] For a block, send `type: "analysis"` or `"patterns"`; link each `block_patterns.stresses[].mws[].id` to an MWS session.
 - [ ] While `/diagnose` is running, show a loader and block sending another question on that session; client timeout at least 120 s.
 - [ ] Render `reply.answer` as markdown; highlight `reply.pattern_ids`; show a hint when `reply.in_scope` is `false`.
 - [ ] On page reload, restore the chat from `GET /v1/sessions/{id}` → `turns`.

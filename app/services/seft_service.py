@@ -96,8 +96,9 @@ def _run_block(entity: dict[str, str]) -> dict[str, Any]:
 
 
 def block_patterns(listing: dict[str, Any]) -> dict[str, Any]:
-    """For each stress, the block's MWSs where it is triggered. Only MWSs whose home is the
-    block count, as in SEFT's block summary; MWSs that only touch the block are left out."""
+    """For each stress, the block's MWSs where it is triggered, with its intensity in each.
+    Only MWSs whose home is the block count, as in SEFT's block summary; MWSs that only touch
+    the block are left out."""
     mws = [m for m in listing.get("entities") or [] if m.get("in_tehsil") == "home"]
     stresses: dict[str, dict[str, Any]] = {}
     for m in mws:
@@ -105,10 +106,10 @@ def block_patterns(listing: dict[str, Any]) -> dict[str, Any]:
             if stress.get("status") != "triggered":
                 continue
             entry = stresses.setdefault(
-                stress["id"], {"id": stress["id"], "label": stress.get("label"), "mws_ids": []}
+                stress["id"], {"id": stress["id"], "label": stress.get("label"), "mws": []}
             )
-            entry["mws_ids"].append(str(m["uid"]))
-    rows = [s | {"n_mws": len(s["mws_ids"])} for s in stresses.values()]
+            entry["mws"].append({"id": str(m["uid"]), "intensity": stress.get("intensity")})
+    rows = [s | {"n_mws": len(s["mws"])} for s in stresses.values()]
     return {
         "kind": "tehsil",
         "type": "patterns",

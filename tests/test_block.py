@@ -1,4 +1,4 @@
-"""A whole block (kind "tehsil"): SEFT's summary, or the stress -> MWS ids lists."""
+"""A whole block (kind "tehsil"): SEFT's summary, or each stress's MWSs and intensities."""
 
 from collections.abc import Iterator
 from typing import Any
@@ -12,6 +12,7 @@ from app.main import create_app
 from app.services.seft_service import block_patterns
 
 BLOCK = {"kind": "tehsil", "state": "Jharkhand", "district": "Godda", "block": "Basantrai"}
+SOIL_12_1 = {"id": "12_1", "intensity": 36.0}  # SOIL in the fake block's MWS 12_1
 
 
 @pytest.fixture
@@ -44,16 +45,30 @@ def test_analysis_returns_the_block_summary(client: TestClient) -> None:
     assert "questions" not in block
 
 
-def test_patterns_list_mws_ids_per_stress(client: TestClient) -> None:
+def test_patterns_list_each_stress_mws_with_intensity(client: TestClient) -> None:
     created = create(client, entity=BLOCK | {"type": "patterns"})
 
     assert created["block_analysis"] is None
     patterns = created["block_patterns"]
-    assert patterns["n_mws"] == 3 and "mws_ids" not in patterns
+    assert patterns["n_mws"] == 3 and "mws" not in patterns
+    water = [{"id": "12_1", "intensity": 55.8}, {"id": "12_2", "intensity": 55.8}]
     assert patterns["stresses"] == [
-        {"id": WATER["id"], "label": WATER["label"], "n_mws": 2, "mws_ids": ["12_1", "12_2"]},
-        {"id": SOIL["id"], "label": SOIL["label"], "n_mws": 1, "mws_ids": ["12_1"]},
+        {"id": WATER["id"], "label": WATER["label"], "n_mws": 2, "mws": water},
+        {"id": SOIL["id"], "label": SOIL["label"], "n_mws": 1, "mws": [SOIL_12_1]},
     ]
+
+
+def test_each_mws_keeps_its_own_intensity() -> None:
+    listing = {
+        "entities": [
+            {"uid": "12_1", "in_tehsil": "home", "observed_stresses": [SOIL]},
+            {"uid": "12_2", "in_tehsil": "home", "observed_stresses": [SOIL | {"intensity": 72}]},
+        ],
+    }
+
+    (soil,) = block_patterns(listing)["stresses"]
+
+    assert soil["mws"] == [SOIL_12_1, {"id": "12_2", "intensity": 72}]
 
 
 def test_get_returns_the_same_block_result(client: TestClient) -> None:
