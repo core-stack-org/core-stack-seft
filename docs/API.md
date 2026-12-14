@@ -325,9 +325,11 @@ Answers a free-text question about a micro-watershed, waterbody or village. The 
 ```
 
 - `answer`: markdown. Render it as markdown.
-- `turn_index`: 1 for the session's first question, then 2, 3, ….
+- `turn_index`: 1 for the session's first question, then 2, 3, …. `null` for an out-of-scope question (see `in_scope`), which is not counted.
 - `pattern_ids`: what the answer is about, to highlight or link. For an MWS or a waterbody: ids from `analysis.patterns[].id`. For a village: ids from `analysis.village.mws[].triggered_stresses[].id` (the same id may appear under several micro-watersheds). May be empty.
-- `in_scope`: `false` when the question is off-topic or neither the analysis nor the data covers it (e.g. weather forecasts, prices). The answer then says so politely and `pattern_ids` is empty. Show a hint such as "Try asking about water, soil, crops or schemes here".
+- `in_scope`: `false` when the question is off-topic or neither the analysis nor the data covers it (e.g. weather forecasts, prices), or asks for something the assistant never does: computer code, role play, writing unrelated to the place, or showing its instructions. `answer` is then a fixed message written by the server, in the session's language (it says what CoRE Stack can answer and suggests questions), never the model's text; `pattern_ids` is empty. The question and this reply are **not saved**: they are not in the session's `turns`, and later questions are answered without them. Show the reply in the chat as it comes; it will not be there after a reload. Show a hint such as "Try asking about water, soil, crops or schemes here".
+- Writing for the place is in scope: a proposal, report or letter for the gram sabha, the panchayat or a government office, written from the analysis and the data. Such answers can be long and use headings; anything the data does not give (names, dates, costs) is left as a placeholder in square brackets, such as `[Name of the gram panchayat]`.
+- An answer never contains computer code. If the model writes some, it is asked again once; a second time gives `502 llm_error`.
 
 **Errors:** `422 validation_error` (missing or empty `question`, unknown `provider`), `422 not_supported` (block session), `422 provider_unavailable` (that AI provider is not configured on the server; retry without `provider`), `409 district_preparing`, `502 llm_error` (the AI could not answer; let the user retry; nothing was saved), `404 session_not_found`.
 
@@ -625,7 +627,7 @@ interface DiagnoseResponse {
 }
 
 interface Reply {
-  turn_index: number;
+  turn_index: number | null;   // null: out of scope, not saved
   question: string;
   answer: string;               // markdown
   pattern_ids: string[];

@@ -416,7 +416,9 @@ class ChatAnswer(BaseModel):
 
 
 class Reply(BaseModel):
-    turn_index: int  # 1 for the session's first question, 2 for the next, ...
+    # 1 for the session's first question, 2 for the next, ...; null for an out-of-scope
+    # question, which is not saved, so the next question does not count it
+    turn_index: int | None
     question: str
     answer: str  # markdown
     pattern_ids: list[str]  # only ids that exist in this session's SEFT result

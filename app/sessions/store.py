@@ -20,7 +20,10 @@ class SessionData(BaseModel):
     seft_result: dict[str, Any] | None = None  # latest SEFT output, answers applied
     answers: dict[str, str] = {}  # question_id -> option_id
     answered_questions: dict[str, Question] = {}  # kept so answers can be changed
-    turns: list[Turn] = []
+    turns: list[Turn] = []  # in-scope questions and answers only
+    # Questions refused as out of scope. Kept on the server only (never in a response), so a
+    # session can later be closed after too many; nothing enforces a limit yet.
+    out_of_scope_count: int = 0
     llm_opinion: LlmOpinion | None = None  # rewritten after every follow-up
     llm_opinion_error: str | None = None
     error: str | None = None

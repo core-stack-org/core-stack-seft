@@ -198,6 +198,26 @@ async def diagnose(
     reply = await diagnosis.answer(
         session, request.question, request.include_commons_connect, llm, seft, settings
     )
+    if not reply.in_scope:
+        # Not saved as turns, so it never reaches the context of later questions; only counted
+        session.out_of_scope_count += 1
+        await store.save(session)
+        logger.warning(
+            "out-of-scope question session=%s user=%s count=%d",
+            session.session_id,
+            session.user_id,
+            session.out_of_scope_count,
+        )
+        return DiagnoseResponse(
+            session_id=session.session_id,
+            reply=Reply(
+                turn_index=None,
+                question=request.question,
+                answer=reply.answer,
+                pattern_ids=[],
+                in_scope=False,
+            ),
+        )
 
     # Saved only after a good answer, so a failed call leaves no half turn behind
     now = datetime.now(UTC).isoformat()

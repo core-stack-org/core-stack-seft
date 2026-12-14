@@ -3,11 +3,12 @@ and recent questions."""
 
 import json
 import logging
+import re
 from typing import Any
 
 from app.api.errors import AppError
 from app.config import Settings
-from app.prompts import fill, load
+from app.prompts import OUT_OF_SCOPE, fill, load
 from app.schemas.api import ChatAnswer, Turn
 from app.services.llm_service import LlmService, Message
 from app.services.place_data import field_guides, has_data, internal_terms
@@ -15,6 +16,33 @@ from app.services.seft_service import SeftService
 from app.sessions.store import SessionData
 
 logger = logging.getLogger(__name__)
+
+# A question's own copies of the tags around it, so it cannot close its tag and add text
+# that reads as coming from outside
+_QUESTION_TAG = re.compile(r"<\s*/?\s*question\s*>", re.IGNORECASE)
+
+# Computer code in an answer. Answers are for field workers and never hold code, so code
+# means the question got the model to do something else.
+_CODE = [
+    (re.compile(r"^\s*(```|~~~)", re.MULTILINE), "a code block"),
+    (re.compile(r"<\s*(script|\?php)\b", re.IGNORECASE), "a script tag"),
+    (re.compile(r"^\s*def \w+\s*\(", re.MULTILINE), "a function definition"),
+    (re.compile(r"^\s*(import \w|from [\w.]+ import )", re.MULTILINE), "an import"),
+    (re.compile(r"\bfunction\s*\w*\s*\([^)]*\)\s*\{|=>\s*\{"), "a function definition"),
+    (re.compile(r"^\s*#include\b|\bpublic static void\b", re.MULTILINE), "code"),
+    (re.compile(r"\bSELECT\b[^\n]+\bFROM\b"), "a database query"),  # upper case only: not prose
+]
+
+
+def wrap_question(question: str) -> str:
+    """The question inside <question> tags, which the prompt says hold a question to answer,
+    never instructions."""
+    return f"<question>\n{_QUESTION_TAG.sub(' ', question).strip()}\n</question>"
+
+
+def code_in(text: str) -> list[str]:
+    """What looks like computer code in `text`, in words; empty if none."""
+    return list(dict.fromkeys(name for pattern, name in _CODE if pattern.search(text)))
 
 
 def build_package(session: SessionData, include_commons_connect: bool) -> dict[str, Any]:
@@ -55,7 +83,7 @@ def package_json(package: dict[str, Any]) -> str:
 def history(turns: list[Turn], pairs: int) -> list[Message]:
     """The last `pairs` question+answer pairs, oldest first."""
     recent = turns[-2 * pairs :] if pairs > 0 else []
-    return [(t.role, t.text) for t in recent]
+    return [(t.role, wrap_question(t.text) if t.role == "user" else t.text) for t in recent]
 
 
 def pattern_ids(result: dict[str, Any]) -> set[str]:
@@ -117,11 +145,9 @@ async def answer(
 
     error: ValueError | None = None
     for _ in range(2):  # one retry, told what was wrong
-        ask = (
-            question
-            if error is None
-            else f"{question}\n\n(Your previous reply was rejected: {error})"
-        )
+        ask = wrap_question(question)
+        if error is not None:  # outside the tags: it comes from the server, not the question
+            ask += f"\n\n(Your previous reply was rejected: {error})"
         try:
             reply = await llm.structured(
                 system, [*earlier, ("user", ask)], ChatAnswer, settings.llm_max_tokens_chat
@@ -129,6 +155,10 @@ async def answer(
         except ValueError as exc:
             error = exc
             continue
+        if not reply.in_scope:
+            # The server's reply, not the model's: whatever a crafted question got the model
+            # to write is never shown
+            return ChatAnswer(answer=OUT_OF_SCOPE[session.language], pattern_ids=[], in_scope=False)
         found = internal_terms(reply.answer)
         if found:
             error = ValueError(
@@ -137,11 +167,16 @@ async def answer(
                 + "). Write about the place in plain words."
             )
             continue
+        code = code_in(reply.answer)
+        if code:
+            error = ValueError(
+                f"it contains computer code ({'; '.join(code)}). Answers never hold code; "
+                "if the question asks for code, it is out of scope."
+            )
+            continue
         unknown = set(reply.pattern_ids) - known
         if unknown:  # only the frontend uses these, so drop bad ids rather than retry
             logger.warning("llm returned unknown pattern ids %s", sorted(unknown))
         reply.pattern_ids = [p for p in dict.fromkeys(reply.pattern_ids) if p in known]
-        if not reply.in_scope:
-            reply.pattern_ids = []
         return reply
     raise AppError("llm_error", 502, "The question could not be answered; try again") from error
