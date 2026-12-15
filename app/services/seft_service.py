@@ -184,7 +184,6 @@ def _block_dir(raw_root: Path, state: str, district: str, block: str) -> Path:
 def _datasets(folder: Path) -> dict[str, Any] | None:
     """Every dataset of one block, by name, or None if the block is not downloaded.
     SEFT keeps the block's whole API response in one file; it writes no per-dataset JSON."""
-    # ponytail: re-read per call (~100 KB gzipped); cache per folder if opinions get slow
     path = folder / RESPONSE_FILE
     if not path.exists():
         return None
