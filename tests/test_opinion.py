@@ -257,34 +257,29 @@ def test_diagnose_sees_the_opinion(client: TestClient, gemini: FakeLlm) -> None:
 # --- Reading the cached CoRE Stack data ---
 
 
-def write_rows(folder: Path, name: str, rows: list[dict[str, Any]]) -> None:
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{name}.json").write_text(json.dumps({"rows": rows}))
-
-
 @pytest.fixture
 def raw_root(tmp_path: Path) -> Path:
-    """A tiny SEFT cache: two micro-watersheds in one block, two villages, one waterbody."""
+    """A tiny SEFT cache: two micro-watersheds in one block, two villages, one waterbody.
+    Laid out as SEFT 0.5 keeps it: the block's whole API response in _response.json.gz."""
     block = tmp_path / "jharkhand" / "godda" / "basantrai"
-    write_rows(
-        block,
-        "hydrological_annual",
-        [
+    block.mkdir(parents=True)
+    tehsil_data = {
+        "hydrological_annual": [
             {"metadata": {"uid": "12_1"}, "annual": {"delta_g": [-192.1]}},
             {"metadata": {"uid": "12_2"}, "annual": {"delta_g": [10.0]}},
         ],
-    )
-    write_rows(block, "terrain", [{"uid": "12_1", "terrain_description": "Plain", "x": -9999}])
-    write_rows(block, "nrega_annual", [{"metadata": {"mws_id": "12_1"}, "annual": {"x": [1]}}])
-    write_rows(block, "mws_intersect_villages", [{"mws_uid": "12_1", "village_ids": "[101, 102]"}])
-    write_rows(
-        block,
-        "livestock",
-        [
+        "terrain": [{"uid": "12_1", "terrain_description": "Plain", "x": -9999}],
+        "nrega_annual": [{"metadata": {"mws_id": "12_1"}, "annual": {"x": [1]}}],
+        "mws_intersect_villages": [
+            {"mws_uid": "12_1", "village_details": {"keys": ["101", "102"], "values": []}}
+        ],
+        "livestock": [
             {"village_id": 101, "village_name": "A", "tehsil_name": "Basantrai", "cattle": 4},
             {"village_id": 999, "village_name": "Far away", "cattle": 9},
         ],
-    )
+    }
+    with gzip.open(block / "_response.json.gz", "wt") as f:
+        json.dump({"tehsil": "Basantrai", "tehsil_data": tehsil_data}, f)
     layers = {
         "waterbodies": [{"UID": "555", "total_area": 1.0}],
         "zoi": [{"UID": "555", "k_mean": 49.0}],

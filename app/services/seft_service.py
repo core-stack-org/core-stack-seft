@@ -157,6 +157,7 @@ _VILLAGE_NOISE = {
     "data_availability_status",
 }
 NOT_DOWNLOADED = "not_downloaded"
+RESPONSE_FILE = "_response.json.gz"  # SEFT's copy of a block's full API response
 NO_DATA = -9999  # CoRE Stack's "no data" value; sent to the LLM as null
 
 
@@ -180,10 +181,22 @@ def _block_dir(raw_root: Path, state: str, district: str, block: str) -> Path:
     return raw_root / str(slug(state)) / str(slug(district)) / str(slug(block))
 
 
-def _rows(path: Path) -> list[dict[str, Any]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    rows = data.get("rows") if isinstance(data, dict) else data
-    return [r for r in rows or [] if isinstance(r, dict)]
+def _datasets(folder: Path) -> dict[str, Any] | None:
+    """Every dataset of one block, by name, or None if the block is not downloaded.
+    SEFT keeps the block's whole API response in one file; it writes no per-dataset JSON."""
+    # ponytail: re-read per call (~100 KB gzipped); cache per folder if opinions get slow
+    path = folder / RESPONSE_FILE
+    if not path.exists():
+        return None
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        response = json.load(f)
+    datasets: dict[str, Any] = response.get("tehsil_data") or {}
+    return datasets
+
+
+def _rows(datasets: dict[str, Any], name: str) -> list[dict[str, Any]]:
+    rows = datasets.get(name)
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
 def _row_mws(row: dict[str, Any]) -> str | None:
@@ -194,40 +207,33 @@ def _row_mws(row: dict[str, Any]) -> str | None:
 
 def mws_rows(folder: Path, uid: str) -> dict[str, Any] | str:
     """Every micro-watershed dataset's rows for one MWS, by dataset name."""
-    if not folder.is_dir():
+    datasets = _datasets(folder)
+    if datasets is None:
         return NOT_DOWNLOADED
     out: dict[str, Any] = {}
-    for path in sorted(folder.glob("*.json")):
-        if path.stem in VILLAGE_DATASETS:
+    for name in sorted(datasets):
+        if name in VILLAGE_DATASETS:
             continue
-        mine = [r for r in _rows(path) if _row_mws(r) == uid]
+        mine = [r for r in _rows(datasets, name) if _row_mws(r) == uid]
         if mine:
-            out[path.stem] = mine[0] if len(mine) == 1 else mine
+            out[name] = mine[0] if len(mine) == 1 else mine
     return out
 
 
 def mws_village_ids(folder: Path, uid: str) -> list[str]:
-    path = folder / "mws_intersect_villages.json"
-    if not path.exists():
-        return []
-    for row in _rows(path):
+    for row in _rows(_datasets(folder) or {}, "mws_intersect_villages"):
         if _row_mws(row) == uid:
-            ids = row.get("village_ids") or []
-            if isinstance(ids, str):  # stored as a JSON list in a string
-                ids = json.loads(ids)
-            return [str(i) for i in ids]
+            return [str(i) for i in (row.get("village_details") or {}).get("keys") or []]
     return []
 
 
 def village_rows(folder: Path, village_ids: list[str]) -> dict[str, dict[str, Any]]:
     """village_id -> {dataset name -> that village's row}."""
     wanted = set(village_ids)
+    datasets = _datasets(folder) or {}
     out: dict[str, dict[str, Any]] = {}
     for name in VILLAGE_DATASETS:
-        path = folder / f"{name}.json"
-        if not path.exists():
-            continue
-        for row in _rows(path):
+        for row in _rows(datasets, name):
             village_id = str(row.get("village_id"))
             if village_id in wanted:
                 clean = {k: v for k, v in row.items() if k not in _VILLAGE_NOISE}
