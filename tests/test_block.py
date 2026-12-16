@@ -94,12 +94,6 @@ def test_type_is_only_for_blocks(client: TestClient) -> None:
     assert response.status_code == 422
 
 
-def test_block_has_no_llm_opinion(client: TestClient) -> None:
-    body = {"entity": BLOCK | {"type": "analysis"}, "options": {"include_llm_opinion": True}}
-
-    assert post(client, body).status_code == 422
-
-
 def test_block_has_no_follow_ups_or_questions(client: TestClient) -> None:
     session_id = create(client, entity=BLOCK | {"type": "analysis"})["session_id"]
     url = f"/v1/sessions/{session_id}"

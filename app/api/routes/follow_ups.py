@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.deps import AppSettings, CurrentSession, Llm, Seft, Store
+from app.api.deps import CurrentSession, Seft, Store
 from app.schemas.api import FollowUpRequest, FollowUpResponse
 from app.services import session_service
 
@@ -13,7 +13,5 @@ async def follow_up(
     session: CurrentSession,
     store: Store,
     seft: Seft,
-    providers: Llm,
-    settings: AppSettings,
 ) -> FollowUpResponse:
-    return await session_service.follow_up(session, body, store, seft, providers, settings)
+    return await session_service.follow_up(session, body, store, seft)

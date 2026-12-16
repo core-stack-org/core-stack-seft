@@ -9,7 +9,6 @@ from app.api.errors import AppError
 from app.config import Settings
 from app.services.download_service import DownloadService
 from app.services.llm_providers import LlmProviders
-from app.services.opinion_service import OpinionService
 from app.services.seft_service import SeftService
 from app.sessions.store import InMemorySessionStore, SessionData
 
@@ -58,16 +57,10 @@ def get_downloads(request: Request) -> DownloadService:
     return downloads
 
 
-def get_opinions(request: Request) -> OpinionService:
-    opinions: OpinionService = request.app.state.opinions
-    return opinions
-
-
 UserId = Annotated[str, Depends(require_user_id)]
 Store = Annotated[InMemorySessionStore, Depends(get_store)]
 Seft = Annotated[SeftService, Depends(get_seft)]
 Downloads = Annotated[DownloadService, Depends(get_downloads)]
-Opinions = Annotated[OpinionService, Depends(get_opinions)]
 
 
 async def get_session(session_id: str, user_id: UserId, store: Store) -> SessionData:

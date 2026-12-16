@@ -1,12 +1,11 @@
 """Prompt files and the languages they can be written in.
 
-Bump a prompt's version on every change to it; each answer and opinion stores the version it used.
+Bump a prompt's version on every change to it; each answer stores the version it used.
 """
 
 from pathlib import Path
 
-ANSWER_PROMPT_VERSION = "answer-6"  # system.md + answer.md (/diagnose)
-OPINION_PROMPT_VERSION = "opinion-5"  # opinion.md (LLM opinion on a session)
+ANSWER_PROMPT_VERSION = "answer-7"  # system.md + answer.md (/diagnose)
 
 # Session language code -> the name used in prompts. A new language needs a line here,
 # one in OUT_OF_SCOPE, and its code added to `Language` in app/schemas/api.py.
@@ -27,6 +26,14 @@ OUT_OF_SCOPE = {
     ),
 }
 
+# Platform -> its app screens -> the version of that screen's prompt. The prompt is the file
+# screens/<platform in lower case>/<screen>.md; while the file is empty, questions from that
+# screen get the general prompt. /diagnose refuses a screen that is not listed here.
+SCREENS: dict[str, dict[str, str]] = {
+    "KYL": {},
+    "CC": {"surface_waterbodies": "1", "groundwater": "1", "agriculture": "1"},
+}
+
 _DIR = Path(__file__).parent
 
 
@@ -37,3 +44,15 @@ def load(name: str) -> str:
 def fill(template: str, language: str) -> str:
     """Put the language's name in place of {language}."""
     return template.replace("{language}", LANGUAGES[language])
+
+
+def screen_prompt(platform: str, screen: str | None) -> str:
+    """The prompt for a listed screen of the platform; empty if none is given or written."""
+    return load(f"screens/{platform.lower()}/{screen}").strip() if screen else ""
+
+
+def answer_prompt_version(platform: str, screen: str | None) -> str:
+    """The version stored with an answer, e.g. "answer-6" or "answer-6+cc/groundwater-1"."""
+    if screen is None or not screen_prompt(platform, screen):
+        return ANSWER_PROMPT_VERSION
+    return f"{ANSWER_PROMPT_VERSION}+{platform.lower()}/{screen}-{SCREENS[platform][screen]}"

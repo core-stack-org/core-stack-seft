@@ -8,7 +8,7 @@ from typing import Any
 
 from app.api.errors import AppError
 from app.config import Settings
-from app.prompts import OUT_OF_SCOPE, fill, load
+from app.prompts import OUT_OF_SCOPE, fill, load, screen_prompt
 from app.schemas.api import ChatAnswer, Turn
 from app.services.llm_service import LlmService, Message
 from app.services.place_data import field_guides, has_data, internal_terms
@@ -96,11 +96,14 @@ def pattern_ids(result: dict[str, Any]) -> set[str]:
 
 
 def system_prompt(
-    session: SessionData, package: dict[str, Any], data: dict[str, Any] | None
+    session: SessionData,
+    package: dict[str, Any],
+    data: dict[str, Any] | None,
+    screen: str | None = None,
 ) -> str:
     """Rules and task, the field guides and CoRE Stack data, the SEFT output (shown as
-    CoRE Stack's analysis), then the LLM opinion if there is one. What changes least comes
-    first; the text stays the same for every question until a follow-up."""
+    CoRE Stack's analysis), then the screen's prompt. What changes least comes first: the
+    screen can change with every question, the rest only with a follow-up."""
     prompt = fill(load("system") + "\n\n" + load("answer"), session.language)
     if data is not None:
         guides = field_guides(session.entity.kind)
@@ -108,11 +111,13 @@ def system_prompt(
             prompt += f"\n\n{guides}"
         prompt += f"\n\nCoRE Stack data:\n{package_json({'data': data})}"
     prompt += f"\n\nCoRE Stack analysis:\n{package_json(package)}"
-    if session.llm_opinion is not None:
+    focus = screen_prompt(session.platform, screen)
+    if focus:
         prompt += (
-            "\n\nAI opinion (a second view by another model, read from the same data):\n"
-            f"Independent assessment:\n{session.llm_opinion.independent_assessment}\n\n"
-            f"Review of CoRE Stack's analysis:\n{session.llm_opinion.seft_review}"
+            "\n\n## The screen the field worker is looking at\n\n"
+            "The latest question was asked from this screen of the app. Start from what it shows; "
+            "use the rest of the data and the analysis when the question needs them.\n\n"
+            + fill(focus, session.language)
         )
     return prompt
 
@@ -136,11 +141,12 @@ async def answer(
     llm: LlmService,
     seft: SeftService,
     settings: Settings,
+    screen: str | None = None,
 ) -> ChatAnswer:
     assert session.seft_result is not None
     package = build_package(session, include_commons_connect)
     known = pattern_ids(session.seft_result)
-    system = system_prompt(session, package, await place_data(session, seft))
+    system = system_prompt(session, package, await place_data(session, seft), screen)
     earlier = history(session.turns, settings.chat_history_turns)
 
     error: ValueError | None = None

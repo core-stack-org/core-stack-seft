@@ -1,4 +1,4 @@
-"""What the LLM is told about a place's CoRE Stack data (shared by the opinion and /diagnose):
+"""What the LLM is told about a place's CoRE Stack data in /diagnose:
 whether there is any, the field guides that explain it, and a check that its replies keep
 the data's internals (field names, paths, file talk) away from the reader."""
 

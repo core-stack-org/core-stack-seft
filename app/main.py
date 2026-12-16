@@ -8,11 +8,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.deps import require_api_key
 from app.api.errors import register_error_handlers
-from app.api.routes import diagnose, follow_ups, health, sessions
+from app.api.routes import diagnose, follow_ups, health, patterns, sessions
 from app.config import Settings, get_settings
 from app.services.download_service import DownloadService
 from app.services.llm_providers import LlmProviders
-from app.services.opinion_service import OpinionService
 from app.services.seft_service import SeftService
 from app.sessions.store import InMemorySessionStore
 
@@ -30,9 +29,7 @@ def create_app(
         app.state.seft = seft or SeftService(settings)
         app.state.llm = llm or LlmProviders(settings)
         app.state.downloads = DownloadService(app.state.seft, settings.download_retry_after_s)
-        app.state.opinions = OpinionService(app.state.seft, settings)
         yield
-        app.state.opinions.close()
         app.state.downloads.close()
         if seft is None:
             app.state.seft.close()
@@ -53,7 +50,7 @@ def create_app(
     register_error_handlers(app)
 
     v1 = APIRouter(prefix="/v1", dependencies=[Depends(require_api_key)])
-    for module in (sessions, diagnose, follow_ups):
+    for module in (sessions, diagnose, follow_ups, patterns):
         v1.include_router(module.router)
     app.include_router(health.router)
     app.include_router(v1)

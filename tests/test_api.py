@@ -561,3 +561,11 @@ def test_answer_count_is_limited(client: TestClient, count: int) -> None:
     response = client.post(f"{url}/follow-ups", json={"answers": answers}, headers=HEADERS)
 
     assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_removed_opinion_options_are_ignored(client: TestClient) -> None:
+    body = {"entity": ENTITY, "options": {"include_llm_opinion": True, "provider": "claude"}}
+    created = client.post("/v1/sessions", json=body, headers=HEADERS).json()
+
+    assert created["status"] == "ready"  # nothing is written in the background any more
+    assert "llm_opinion" not in created["analysis"]

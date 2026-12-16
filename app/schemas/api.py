@@ -5,6 +5,9 @@ from typing import Any, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 Language = Literal["en", "hi"]
+# The app a session belongs to. A new platform needs its code here and a line in SCREENS
+# in app/prompts/__init__.py.
+Platform = Literal["KYL", "CC"]  # Know Your Landscape, Commons Connect
 Status = Literal["preparing", "ready", "failed"]
 EntityKind = Literal["mws", "waterbody", "village", "tehsil"]  # "tehsil" is a whole block
 BlockView = Literal["analysis", "patterns"]
@@ -48,20 +51,13 @@ class AnalysisOptions(BaseModel):
     must_ask_only: bool = False  # True: only questions in the "must" band
     include_commons_connect: bool = False  # True: add the Commons Connect field questions
     include_village_raw_data: bool = False  # True: add raw facilities and antyodaya to a village
-    include_llm_opinion: bool = False  # True: an LLM reviews SEFT's result; takes 20-60 s longer
-    provider: Literal["gemini", "claude"] | None = None  # for the opinion; None = server default
 
 
 class CreateSessionRequest(BaseModel):
     entity: Entity
     language: Language = "en"
+    platform: Platform = "KYL"
     options: AnalysisOptions = AnalysisOptions()
-
-    @model_validator(mode="after")
-    def check_block_options(self) -> Self:
-        if self.entity.kind == "tehsil" and self.options.include_llm_opinion:
-            raise ValueError("include_llm_opinion is not available for kind 'tehsil'")
-        return self
 
 
 # --- SEFT results ---
@@ -225,23 +221,6 @@ class Versions(BaseModel):
     knowledge: str  # SEFT knowledge_version
 
 
-class OpinionOutput(BaseModel):
-    """What the LLM must return for an opinion. Field order matters: models write JSON fields
-    in schema order, so the independent assessment is written before the review. The LLM
-    knows SEFT's result as CoRE Stack's analysis; make() maps core_stack_review to seft_review."""
-
-    independent_assessment: str = Field(max_length=8000)  # markdown
-    core_stack_review: str = Field(max_length=8000)  # markdown
-
-
-class LlmOpinion(BaseModel):
-    independent_assessment: str  # markdown: the LLM's own reading of the data
-    seft_review: str  # markdown: whether the LLM agrees with SEFT, pattern by pattern
-    provider: str
-    model: str
-    prompt: str  # OPINION_PROMPT_VERSION
-
-
 class Analysis(BaseModel):
     intro_note: str | None = None  # SEFT's ready-made summary paragraph
     mws: MwsDetails | None = None  # only for kind "mws"
@@ -255,10 +234,6 @@ class Analysis(BaseModel):
     commons_connect: list[CommonsConnectQuestion] | None = None  # only when asked for
     context: dict[str, str]  # SEFT context labels: rainfall, aquifer, terrain, ...
     versions: Versions
-    # Only with options.include_llm_opinion
-    llm_opinion: LlmOpinion | None = None
-    llm_opinion_available: bool = False  # false when not asked for, or when the LLM failed
-    llm_opinion_error: str | None = None  # why the opinion is missing, when it was asked for
 
 
 # --- Block (kind "tehsil") ---
@@ -405,12 +380,14 @@ class DiagnoseRequest(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     include_commons_connect: bool = False  # also give the LLM SEFT's Commons Connect questions
     provider: Literal["gemini", "claude"] | None = None  # None = the server's default provider
+    # The app screen the question is asked from; one of the session platform's SCREENS
+    screen: str | None = None
 
 
 class ChatAnswer(BaseModel):
     """What the LLM must return for each question."""
 
-    answer: str = Field(max_length=2000)  # markdown
+    answer: str  # markdown; no length limit, since it may be a whole proposal or report
     pattern_ids: list[str]  # ids of the SEFT patterns the answer is about
     in_scope: bool  # false when SEFT's output can't answer the question
 
@@ -423,6 +400,7 @@ class Reply(BaseModel):
     answer: str  # markdown
     pattern_ids: list[str]  # only ids that exist in this session's SEFT result
     in_scope: bool  # false: off-topic or not in SEFT's data; KYL can show a hint
+    screen: str | None = None  # as sent in the request
 
 
 class DiagnoseResponse(BaseModel):
@@ -439,7 +417,8 @@ class Turn(BaseModel):
     in_scope: bool | None = None
     provider: str | None = None
     model: str | None = None
-    prompt: str | None = None  # PROMPT_VERSION the answer was written with
+    prompt: str | None = None  # version of the prompt, and of the screen's prompt if one was used
+    screen: str | None = None  # the app screen the question was asked from
 
 
 class SessionView(BaseModel):
@@ -447,6 +426,7 @@ class SessionView(BaseModel):
     status: Status
     entity: Entity
     language: Language
+    platform: Platform
     options: AnalysisOptions
     analysis: Analysis | None
     block_analysis: BlockAnalysis | None = None
@@ -454,3 +434,53 @@ class SessionView(BaseModel):
     answers: dict[str, str]
     turns: list[Turn]
     error: str | None = None  # why the download failed; set only when status is "failed"
+
+
+# --- Pattern catalogue (/patterns) ---
+
+PatternType = Literal["stress", "opportunity"]
+
+
+class CatalogueSignal(BaseModel):
+    id: str
+    label: str | None = None
+
+
+class CataloguePattern(BaseModel):
+    id: str  # as in Analysis.patterns
+    label: str
+    type: PatternType
+    severe_at: float | None = None  # intensity, 0 to 100, from which the pattern is "severe"
+    confidence: str | None = None  # how well the rule is supported: "low", "medium" or "high"
+    public_note: str | None = None
+    interpretation: str | None = None
+    signals: dict[str, list[CatalogueSignal]]  # by role: "system", "stress", "context"
+
+
+class CataloguePathway(BaseModel):
+    group: str | None = None  # null for a pattern directly under the stress
+    group_label: str | None = None
+    patterns: list[CataloguePattern]
+
+
+class CatalogueStress(BaseModel):
+    id: str  # as in Analysis.stress_groups and BlockPatterns.stresses
+    label: str
+    type: PatternType | None = None
+    public_note: str | None = None
+    pathways: list[CataloguePathway]
+
+
+class CatalogueSystem(BaseModel):
+    id: str
+    label: str
+    about: str | None = None
+    observed_stresses: list[CatalogueStress]
+
+
+class PatternCatalogue(BaseModel):
+    """Every pattern SEFT checks on a micro-watershed; the same for every place."""
+
+    seft: Versions
+    n_patterns: int
+    production_systems: list[CatalogueSystem]

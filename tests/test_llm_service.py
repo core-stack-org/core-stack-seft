@@ -9,10 +9,10 @@ import httpx2 as httpx
 import pytest
 
 from app.config import Settings
-from app.schemas.api import OpinionOutput
+from app.schemas.api import ChatAnswer
 from app.services.llm_service import ClaudeLlm
 
-REPLY = {"independent_assessment": "Water fell.", "core_stack_review": "I agree."}
+REPLY = {"answer": "Water fell.", "pattern_ids": [], "in_scope": True}
 
 
 def claude_replying(stop_reason: str, text: str) -> ClaudeLlm:
@@ -43,12 +43,12 @@ def claude_replying(stop_reason: str, text: str) -> ClaudeLlm:
     return llm
 
 
-def ask(llm: ClaudeLlm) -> OpinionOutput:
-    return asyncio.run(llm.structured("system", [("user", "hi")], OpinionOutput, 8000))
+def ask(llm: ClaudeLlm) -> ChatAnswer:
+    return asyncio.run(llm.structured("system", [("user", "hi")], ChatAnswer, 8000))
 
 
 def test_reply_cut_off_by_max_tokens_says_so() -> None:
-    llm = claude_replying("max_tokens", '{"independent_assessment": "Water fe')
+    llm = claude_replying("max_tokens", '{"answer": "Water fe')
 
     with pytest.raises(ValueError, match="used all 8000 output tokens"):
         ask(llm)
@@ -62,9 +62,9 @@ def test_thinking_only_reply_says_so() -> None:
 def test_complete_reply_is_parsed() -> None:
     output = ask(claude_replying("end_turn", json.dumps(REPLY)))
 
-    assert output == OpinionOutput(**REPLY)
+    assert output == ChatAnswer(**REPLY)
 
 
 def test_complete_reply_of_the_wrong_shape_is_a_value_error() -> None:
     with pytest.raises(ValueError):
-        ask(claude_replying("end_turn", '{"independent_assessment": "only one"}'))
+        ask(claude_replying("end_turn", '{"answer": "only one"}'))

@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from app.api.errors import AppError
 from app.config import Settings
-from app.prompts import ANSWER_PROMPT_VERSION
+from app.prompts import SCREENS, answer_prompt_version
 from app.schemas.api import (
     Analysis,
     BlockAnalysis,
@@ -23,9 +23,6 @@ from app.schemas.api import (
 from app.services import diagnosis
 from app.services.download_service import DownloadService
 from app.services.llm_providers import LlmProviders
-from app.services.llm_service import LlmService
-from app.services.opinion_service import OPINION_FAILED, OpinionService
-from app.services.opinion_service import write as write_opinion
 from app.services.seft_service import (
     NotDownloaded,
     SeftService,
@@ -39,24 +36,8 @@ from app.sessions.store import InMemorySessionStore, SessionData
 logger = logging.getLogger(__name__)
 
 
-def _opinion_llm(session: SessionData, providers: LlmProviders) -> LlmService | None:
-    """The provider asked for in the options, or None if it is not configured."""
-    try:
-        return providers.get(session.options.provider)
-    except AppError:
-        logger.warning("Opinion provider %s is not configured", session.options.provider)
-        return None
-
-
-async def _load_result(
-    session: SessionData,
-    seft: SeftService,
-    downloads: DownloadService,
-    opinions: OpinionService,
-    providers: LlmProviders,
-) -> None:
-    """Analyse from the local cache, then write the LLM opinion if it was asked for.
-    The session is "ready" only once both are done."""
+async def _load_result(session: SessionData, seft: SeftService, downloads: DownloadService) -> None:
+    """Analyse from the local cache; if the block is not there yet, start its download."""
     if session.seft_result is None:
         running = downloads.get(session.entity)
         if running is not None and running.state == "running":
@@ -70,38 +51,15 @@ async def _load_result(
             session.error = download.error
             return
     session.error = None
-    if not session.options.include_llm_opinion:
-        session.status = "ready"
-        return
-
-    job = opinions.get(session.session_id)
-    if job is None:  # first time here, or the server restarted while it was running
-        llm = _opinion_llm(session, providers)
-        if llm is None:
-            session.llm_opinion, session.llm_opinion_error = None, OPINION_FAILED
-            session.status = "ready"
-            return
-        opinions.start(session, llm)
-        session.status = "preparing"
-        return
-    if job.state == "running":
-        session.status = "preparing"
-        return
-    opinions.pop(session.session_id)
-    session.llm_opinion, session.llm_opinion_error = job.opinion, job.error
     session.status = "ready"
 
 
 def _analysis(session: SessionData) -> Analysis | None:
     if session.seft_result is None or session.entity.kind == "tehsil":
         return None
-    analysis = to_analysis(
+    return to_analysis(
         session.seft_result, session.answers, session.answered_questions, session.options
     )
-    analysis.llm_opinion = session.llm_opinion
-    analysis.llm_opinion_available = session.llm_opinion is not None
-    analysis.llm_opinion_error = session.llm_opinion_error
-    return analysis
 
 
 def _block(session: SessionData) -> tuple[BlockAnalysis | None, BlockPatterns | None]:
@@ -119,9 +77,17 @@ def _reject_block(session: SessionData, what: str) -> None:
         raise AppError("not_supported", 422, f"{what} not available for a block (kind 'tehsil')")
 
 
+def _check_screen(session: SessionData, screen: str | None) -> None:
+    screens = SCREENS[session.platform]
+    if screen is None or screen in screens:
+        return
+    allowed = f"must be one of: {', '.join(screens)}" if screens else "is not available"
+    raise AppError("validation_error", 422, f"screen {allowed} for platform {session.platform}")
+
+
 def _require_ready(session: SessionData) -> Analysis:
     analysis = _analysis(session)
-    if session.status != "ready" or analysis is None:  # includes "opinion still being written"
+    if session.status != "ready" or analysis is None:
         raise AppError("district_preparing", 409, "Session is not ready yet")
     return analysis
 
@@ -132,18 +98,15 @@ async def create(
     store: InMemorySessionStore,
     seft: SeftService,
     downloads: DownloadService,
-    opinions: OpinionService,
-    providers: LlmProviders,
 ) -> SessionCreated:
-    if request.options.include_llm_opinion:
-        providers.get(request.options.provider)  # 422 provider_unavailable before any work
     session = SessionData(
         user_id=user_id,
         entity=request.entity,
         language=request.language,
+        platform=request.platform,
         options=request.options,
     )
-    await _load_result(session, seft, downloads, opinions, providers)
+    await _load_result(session, seft, downloads)
     await store.save(session)
     block_analysis, block_patterns = _block(session)
     return SessionCreated(
@@ -161,11 +124,9 @@ async def view(
     store: InMemorySessionStore,
     seft: SeftService,
     downloads: DownloadService,
-    opinions: OpinionService,
-    providers: LlmProviders,
 ) -> SessionView:
     if session.status != "ready":  # "failed" retries too, once the cool-down has passed
-        await _load_result(session, seft, downloads, opinions, providers)
+        await _load_result(session, seft, downloads)
         await store.save(session)
     block_analysis, block_patterns = _block(session)
     return SessionView(
@@ -174,6 +135,7 @@ async def view(
         error=session.error,
         entity=session.entity,
         language=session.language,
+        platform=session.platform,
         options=session.options,
         analysis=_analysis(session) if session.status == "ready" else None,
         block_analysis=block_analysis,
@@ -193,19 +155,27 @@ async def diagnose(
 ) -> DiagnoseResponse:
     """Answer one question about the session's SEFT result and keep both turns."""
     _reject_block(session, "Questions are")
+    _check_screen(session, request.screen)
     _require_ready(session)
     llm = providers.get(request.provider)
     reply = await diagnosis.answer(
-        session, request.question, request.include_commons_connect, llm, seft, settings
+        session,
+        request.question,
+        request.include_commons_connect,
+        llm,
+        seft,
+        settings,
+        request.screen,
     )
     if not reply.in_scope:
         # Not saved as turns, so it never reaches the context of later questions; only counted
         session.out_of_scope_count += 1
         await store.save(session)
         logger.warning(
-            "out-of-scope question session=%s user=%s count=%d",
+            "out-of-scope question session=%s user=%s platform=%s count=%d",
             session.session_id,
             session.user_id,
+            session.platform,
             session.out_of_scope_count,
         )
         return DiagnoseResponse(
@@ -216,6 +186,7 @@ async def diagnose(
                 answer=reply.answer,
                 pattern_ids=[],
                 in_scope=False,
+                screen=request.screen,
             ),
         )
 
@@ -231,7 +202,8 @@ async def diagnose(
             in_scope=reply.in_scope,
             provider=llm.provider,
             model=llm.model,
-            prompt=ANSWER_PROMPT_VERSION,
+            prompt=answer_prompt_version(session.platform, request.screen),
+            screen=request.screen,
         )
     )
     await store.save(session)
@@ -243,6 +215,7 @@ async def diagnose(
             answer=reply.answer,
             pattern_ids=reply.pattern_ids,
             in_scope=reply.in_scope,
+            screen=request.screen,
         ),
     )
 
@@ -252,8 +225,6 @@ async def follow_up(
     request: FollowUpRequest,
     store: InMemorySessionStore,
     seft: SeftService,
-    providers: LlmProviders,
-    settings: Settings,
 ) -> FollowUpResponse:
     _reject_block(session, "Follow-up answers are")
     before = _require_ready(session)
@@ -282,14 +253,6 @@ async def follow_up(
     session.seft_result = result
     for answer in request.answers:
         session.answered_questions[answer.question_id] = shown[answer.question_id]
-    if session.options.include_llm_opinion:
-        # Patterns may have changed, so the opinion is written again (20-60 s)
-        llm = _opinion_llm(session, providers)
-        if llm is None:
-            session.llm_opinion, session.llm_opinion_error = None, OPINION_FAILED
-        else:
-            opinion, error = await write_opinion(session, seft, llm, settings)
-            session.llm_opinion, session.llm_opinion_error = opinion, error
     after = _require_ready(session)
     await store.save(session)
 

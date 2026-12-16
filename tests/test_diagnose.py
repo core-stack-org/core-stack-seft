@@ -1,7 +1,7 @@
 """/diagnose (questions to the LLM) with fake LLM providers; no network calls."""
 
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,8 +9,8 @@ from test_api import ENTITY, HEADERS, PATTERN, VILLAGE, WATERBODY, FakeSeft, cre
 
 from app.config import Settings
 from app.main import create_app
-from app.prompts import OUT_OF_SCOPE
-from app.schemas.api import ChatAnswer
+from app.prompts import ANSWER_PROMPT_VERSION, OUT_OF_SCOPE, SCREENS, screen_prompt
+from app.schemas.api import ChatAnswer, Platform
 from app.services.diagnosis import code_in, wrap_question
 from app.services.llm_providers import LlmProviders
 from app.services.llm_service import Message
@@ -88,6 +88,7 @@ def test_question_gets_a_reply(client: TestClient, gemini: FakeLlm) -> None:
         "answer": GOOD.answer,
         "pattern_ids": [PATTERN],
         "in_scope": True,
+        "screen": None,
     }
     assert len(gemini.calls) == 1
 
@@ -437,3 +438,100 @@ def test_commons_connect_only_when_asked(client: TestClient, gemini: FakeLlm) ->
 
     assert '"commons_connect"' not in first
     assert '"commons_connect"' in second
+
+
+def platform_url(client: TestClient, platform: str) -> str:
+    body = {"entity": ENTITY, "platform": platform}
+    session_id = client.post("/v1/sessions", json=body, headers=HEADERS).json()["session_id"]
+    return f"/v1/sessions/{session_id}"
+
+
+@pytest.fixture
+def groundwater_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Commons Connect groundwater screen's prompt as if written, whatever its file holds."""
+    import app.prompts as prompts
+
+    real = prompts.load
+    monkeypatch.setattr(
+        prompts,
+        "load",
+        lambda name: (
+            "Shows rain and ET. In {language}." if name == "screens/cc/groundwater" else real(name)
+        ),
+    )
+
+
+def test_platform_defaults_to_kyl_and_is_returned(client: TestClient) -> None:
+    default = client.get(session_url(client), headers=HEADERS).json()
+    commons = client.get(platform_url(client, "CC"), headers=HEADERS).json()
+
+    assert (default["platform"], commons["platform"]) == ("KYL", "CC")
+
+
+def test_unknown_platform_is_refused(client: TestClient) -> None:
+    body = {"entity": ENTITY, "platform": "cc"}
+    response = client.post("/v1/sessions", json=body, headers=HEADERS)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_every_platform_has_its_screens_and_their_files() -> None:
+    assert set(SCREENS) == set(get_args(Platform))
+    for platform, screens in SCREENS.items():
+        for screen in screens:
+            screen_prompt(platform, screen)  # raises if the file is missing
+
+
+@pytest.mark.parametrize(("platform", "screen"), [("KYL", "groundwater"), ("CC", "../../system")])
+def test_screen_the_platform_does_not_have_is_refused(
+    client: TestClient, gemini: FakeLlm, platform: str, screen: str
+) -> None:
+    response = ask(client, platform_url(client, platform), screen=screen)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+    assert gemini.calls == []
+
+
+@pytest.mark.usefixtures("groundwater_prompt")
+def test_screen_prompt_comes_last_and_is_recorded(client: TestClient, gemini: FakeLlm) -> None:
+    url = platform_url(client, "CC")
+    reply = ask(client, url, screen="groundwater").json()["reply"]
+    ask(client, url)
+    answered = client.get(url, headers=HEADERS).json()["turns"][1::2]
+    with_screen, without = (system for system, _ in gemini.calls)
+
+    assert with_screen.endswith("Shows rain and ET. In English.")
+    assert with_screen.startswith(without)  # all that comes before the screen is unchanged
+    assert reply["screen"] == "groundwater"
+    assert [t["screen"] for t in answered] == ["groundwater", None]
+    assert [t["prompt"] for t in answered] == [
+        f"{ANSWER_PROMPT_VERSION}+cc/groundwater-1",
+        ANSWER_PROMPT_VERSION,
+    ]
+
+
+def test_empty_screen_prompt_leaves_the_general_prompt(
+    client: TestClient, gemini: FakeLlm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.prompts as prompts
+
+    real = prompts.load
+    monkeypatch.setattr(
+        prompts, "load", lambda name: "" if name.startswith("screens/") else real(name)
+    )
+    url = platform_url(client, "CC")
+    ask(client, url, screen="agriculture")
+    ask(client, url)
+    turn = client.get(url, headers=HEADERS).json()["turns"][1]
+
+    assert gemini.calls[0][0] == gemini.calls[1][0]
+    assert (turn["screen"], turn["prompt"]) == ("agriculture", ANSWER_PROMPT_VERSION)
+
+
+def test_a_long_proposal_is_accepted(client: TestClient, gemini: FakeLlm) -> None:
+    proposal = "The wells run dry by March. " * 400
+    gemini.replies = [ChatAnswer(answer=proposal, pattern_ids=[], in_scope=True)]
+
+    assert ask(client, session_url(client)).json()["reply"]["answer"] == proposal

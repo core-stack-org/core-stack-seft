@@ -29,6 +29,7 @@ from app.schemas.api import (
     MwsDetails,
     Option,
     Pattern,
+    PatternCatalogue,
     PatternChange,
     Question,
     Scheme,
@@ -123,6 +124,75 @@ def block_patterns(listing: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _run_mws_patterns() -> dict[str, Any]:
+    assert _session is not None
+    return mws_patterns(
+        Path(_session.knowledge_dir), _session.library_version, _session.knowledge_version
+    )
+
+
+def mws_patterns(knowledge_dir: Path, library: str, knowledge: str) -> dict[str, Any]:
+    """Every micro-watershed pattern in SEFT's knowledge files, grouped as SEFT groups them:
+    production system -> observed stress -> pathway group -> patterns."""
+
+    def read(name: str) -> dict[str, Any]:
+        content: dict[str, Any] = json.loads((knowledge_dir / name).read_text(encoding="utf-8"))
+        return content
+
+    taxonomy = read("taxonomy.json")
+    rules = {r["id"]: r for r in read("causal_graph.json")["stresses"]}
+    signal_labels = {s["id"]: s.get("label") for s in read("signals.json")["signals"]}
+    groups = {g["id"]: g for g in taxonomy["groups"]}
+
+    def pattern(pattern_id: str) -> dict[str, Any]:
+        rule = rules[pattern_id]
+        return {
+            "id": rule["id"],
+            "label": rule["label"],
+            "type": rule["type"],
+            "severe_at": rule.get("severe_at"),
+            "confidence": rule.get("confidence"),
+            "public_note": _clean(rule.get("public_note")),
+            "interpretation": _clean(rule.get("interpretation")),
+            "signals": {
+                role: [{"id": i, "label": signal_labels.get(i)} for i in ids or []]
+                for role, ids in (rule.get("signals") or {}).items()
+            },
+        }
+
+    def pathway(pathway_id: str) -> dict[str, Any]:
+        """A group of patterns, or a pattern that stands directly under the stress."""
+        group = groups.get(pathway_id)
+        return {
+            "group": group["id"] if group else None,
+            "group_label": group["label"] if group else None,
+            "patterns": [pattern(c) for c in (group["children"] if group else [pathway_id])],
+        }
+
+    return {
+        "seft": {"library": library, "knowledge": knowledge},
+        "n_patterns": len(rules),
+        "production_systems": [
+            {
+                "id": system["id"],
+                "label": system["label"],
+                "about": system.get("about"),
+                "observed_stresses": [
+                    {
+                        "id": f"{system['id']}.{stress['id']}",
+                        "label": stress["label"],
+                        "type": stress.get("type"),
+                        "public_note": _clean(stress.get("public_note")),
+                        "pathways": [pathway(p) for p in stress["pathways"]],
+                    }
+                    for stress in system["observed_stresses"]
+                ],
+            }
+            for system in taxonomy["production_systems"]
+        ],
+    }
+
+
 def _block_downloaded(entity: dict[str, str]) -> bool:
     assert _session is not None
     status = _session.status(entity["state"], entity["district"])
@@ -160,7 +230,7 @@ def _waterbody_record(entity: dict[str, str]) -> dict[str, Any] | None:
     return record if isinstance(record, dict) and record else None
 
 
-# --- Cached CoRE Stack data for the LLM opinion (file reads, no SEFT logic) ---
+# --- Cached CoRE Stack data for /diagnose (file reads, no SEFT logic) ---
 
 # SEFT keeps the whole CoRE Stack answer for a block in this file. Since core-seft 0.5 it
 # deletes the per-dataset JSON files after a download, so this is the file to read.
@@ -295,7 +365,7 @@ def entity_data(
     result: dict[str, Any],
     waterbody_record: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The cached CoRE Stack data the LLM opinion is based on, for one entity.
+    """The cached CoRE Stack data given to the LLM with a question, for one entity.
     `waterbody_record` is the waterbody's own CoRE Stack record, read through SEFT
     (SEFT no longer keeps the waterbody layer file)."""
     loaded: dict[Path, Datasets | None] = {}
@@ -351,6 +421,7 @@ class SeftService:
             max_workers=settings.seft_download_workers, **pool_args
         )
         self._download_timeout_s = settings.seft_download_timeout_s
+        self._mws_patterns: PatternCatalogue | None = None
 
     async def analyse(self, entity: Entity, answers: dict[str, str]) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
@@ -375,8 +446,20 @@ class SeftService:
         )
         await asyncio.wait_for(job, self._download_timeout_s)
 
+    async def mws_patterns(self) -> PatternCatalogue:
+        """Every micro-watershed pattern. Read once: it only changes with the SEFT version."""
+        if self._mws_patterns is None:
+            loop = asyncio.get_running_loop()
+            try:
+                catalogue = await loop.run_in_executor(self._pool, _run_mws_patterns)
+            except Exception as exc:
+                logger.exception("could not read SEFT's patterns")
+                raise AppError("seft_error", 500, "SEFT's patterns could not be read") from exc
+            self._mws_patterns = PatternCatalogue(**catalogue)
+        return self._mws_patterns
+
     async def entity_data(self, entity: Entity, result: dict[str, Any]) -> dict[str, Any]:
-        """Cached CoRE Stack data for the LLM opinion: the entity's own and its MWSs'."""
+        """Cached CoRE Stack data for /diagnose: the entity's own and its MWSs'."""
         loop = asyncio.get_running_loop()
         args = entity.model_dump(include={"kind", "state", "district", "block"})
         args["uid"] = entity.uid
