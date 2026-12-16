@@ -384,7 +384,7 @@ The catalogue of micro-watershed patterns, for example for a filter list or an "
 }
 ```
 
-- `observed_stresses[].id` is the id used in `analysis.stress_groups[].id` and `block_patterns.stresses[].id`; a pattern's `id` is the one in `analysis.patterns[].id`.
+- `observed_stresses[].id` is the id used in `analysis.stress_groups[].id` and, for a block, in `observed_stresses[].stresses[].id`; a pattern's `id` is the one in `analysis.patterns[].id`.
 - `group` is `null` for a pattern that stands directly under the stress.
 - `severe_at`: the intensity, 0 to 100, from which the pattern counts as severe. `confidence`: how well the rule itself is supported, `"low"`, `"medium"` or `"high"`; not the confidence for a place.
 - A pattern can sit under several stresses, so it can appear more than once. `n_patterns` counts each one once.
@@ -396,7 +396,7 @@ The catalogue of micro-watershed patterns, for example for a filter list or an "
 A session for a whole block. Send the state, district and block names (no id) and a `type`:
 
 - `"analysis"`: SEFT's summary of the block, in `block_analysis`.
-- `"patterns"`: for each stress, the block's micro-watersheds where it is triggered and its intensity in each, in `block_patterns`.
+- `"patterns"`: for each pattern, the block's micro-watersheds where it is triggered and its intensity in each, in `block_patterns`.
 
 ```json
 {
@@ -440,22 +440,64 @@ A session for a whole block. Send the state, district and block names (no id) an
     },
     "observed_stresses": [
       {
-        "id": "agriculture.water_security",
-        "label": "Water security issues",
-        "n_mws": 8,
-        "share": 0.5,
-        "mean_intensity": 61.7,
-        "public_note": "Water for crops is under pressure: …"
+        "id": "agriculture",
+        "label": "Agriculture",
+        "stresses": [
+          {
+            "id": "agriculture.water_security",
+            "label": "Water security issues",
+            "type": "stress",
+            "n_mws": 8,
+            "share": 0.5,
+            "mean_intensity": 61.7,
+            "public_note": "Water for crops is under pressure: …",
+            "pathways": [
+              {
+                "group": "groundwater",
+                "group_label": "Groundwater",
+                "patterns": [
+                  {
+                    "id": "groundwater.over_extraction",
+                    "label": "Groundwater over-extraction",
+                    "type": "stress",
+                    "n_mws": 3,
+                    "share": 0.188,
+                    "mean_intensity": 58.0,
+                    "public_note": "Groundwater is being pumped faster than it is recharged when …"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     ],
-    "notes": [
-      { "id": "agriculture.water_security", "label": "Water security issues", "public_note": "Water for crops is under pressure: …", "type": "stress" }
-    ],
     "schemes": [
-      { "id": "mgnrega_nrm", "name": "VB-G RAM G (formerly MGNREGS) - natural resource management works", "n_mws": 15, "share": 0.938 }
+      {
+        "id": "mgnrega_nrm",
+        "name": "VB-G RAM G (formerly MGNREGS) - natural resource management works",
+        "n_mws": 15,
+        "share": 0.938,
+        "patterns": [
+          { "id": "irrigation.rabi_water_shortfall", "label": "Rabi irrigation water falling short", "n_mws": 8 }
+        ]
+      }
     ],
     "interventions": [
-      { "id": "farm_pond", "name": "Farm ponds (unlined)", "side": "supply", "category": "storage", "n_mws": 9, "share": 0.562 }
+      {
+        "id": "farm_pond",
+        "name": "Farm ponds (unlined)",
+        "side": "supply",
+        "category": "storage",
+        "n_mws": 9,
+        "share": 0.562,
+        "patterns": [
+          { "id": "productivity.declining_intensity", "label": "Cropping intensity declining", "n_mws": 7 },
+          { "id": "irrigation.rabi_water_shortfall", "label": "Rabi irrigation water falling short", "n_mws": 5 },
+          { "id": "drought.kharif_drought", "label": "Recurrent kharif drought", "n_mws": 1 }
+        ],
+        "scheme_ids": ["mgnrega_nrm", "jh_nilambar", "pmksy_pdmc"]
+      }
     ],
     "waterbodies": {
       "n_waterbodies": 332,
@@ -475,8 +517,17 @@ A session for a whole block. Send the state, district and block names (no id) an
 }
 ```
 
-- `observed_stresses[].id` uses the same ids as `Analysis.stress_groups[].id` of an MWS session, and `block_patterns.stresses[].id`.
+- `observed_stresses` is nested like `GET /v1/patterns` (section 3.5): production system → `stresses` → `pathways` (groups) → `patterns`. Only what is triggered in at least one micro-watershed is listed, in the catalogue's order.
+- `group` and `group_label` are `null` for a pattern directly under its stress, such as `waterbody_shrinkage`.
+- `stresses[].id` uses the same ids as `Analysis.stress_groups[].id` of an MWS session; a pattern's `id` is the one in `Analysis.patterns[].id` and in `GET /v1/patterns`, which has the same `public_note` and also the signals.
+- A micro-watershed can have several patterns, so don't add up `n_mws` or `share` across patterns or stresses.
+- A pattern with `type: "opportunity"` under a stress is not part of the stress's `n_mws`, `share` and `mean_intensity`. When only such opportunities are found, the stress has `n_mws: 0` and `mean_intensity: null`. (MWS sessions list these apart, with the id `"<stress id>:opportunity"`.)
+- A pattern counts only where its stress is triggered. SEFT doesn't count a stress in a micro-watershed without its production system, e.g. tree cover loss where there is too little forest.
 - `share` values are `n_mws` divided by the block's micro-watersheds (`identity.n_mws`), 0 to 1.
+- `interventions[].patterns` and `schemes[].patterns` are the patterns each one responds to, most micro-watersheds first. Their `id` is the pattern `id` in `observed_stresses`, so you can link both ways: to list what is suggested for a pattern or a stress, look for its pattern ids there.
+- In those lists `n_mws` is the number of micro-watersheds where the pattern is a reason for that intervention or scheme. One micro-watershed can have several reasons, so they can add up to more than the item's own `n_mws`.
+- A linked pattern can be missing from `observed_stresses`: SEFT may suggest forest regeneration for tree cover loss where it doesn't count forest as present. Show its `label` without a link. Some patterns have no intervention or no scheme.
+- `interventions[].scheme_ids` are the schemes that fund the intervention, only those in this block's `schemes`; it can be empty.
 - `waterbodies` is `null` when the block's waterbodies are not downloaded.
 
 **Response `201` for `"patterns"`** (list shortened)
@@ -492,29 +543,36 @@ A session for a whole block. Send the state, district and block names (no id) an
     "district": "Godda",
     "tehsil": "Basantrai",
     "n_mws": 16,
-    "stresses": [
+    "observed_stresses": [
       {
-        "id": "agriculture.land_soil",
-        "label": "Land degradation and soil issues",
-        "n_mws": 8,
-        "mws": [
-          { "id": "12_316981", "intensity": 36.0 },
-          { "id": "12_317826", "intensity": 37.1 },
-          { "id": "12_318701", "intensity": 38.0 },
-          { "id": "12_319058", "intensity": 35.0 },
-          { "id": "12_319491", "intensity": 33.0 },
-          { "id": "12_319749", "intensity": 25.0 },
-          { "id": "12_328163", "intensity": 28.1 },
-          { "id": "12_332893", "intensity": 30.0 }
-        ]
-      },
-      {
-        "id": "agriculture.waterbody",
-        "label": "Waterbody issues",
-        "n_mws": 2,
-        "mws": [
-          { "id": "12_313813", "intensity": 40.0 },
-          { "id": "12_315443", "intensity": 60.5 }
+        "id": "agriculture",
+        "label": "Agriculture",
+        "stresses": [
+          {
+            "id": "agriculture.water_security",
+            "label": "Water security issues",
+            "type": "stress",
+            "n_mws": 8,
+            "pathways": [
+              {
+                "group": "groundwater",
+                "group_label": "Groundwater",
+                "patterns": [
+                  {
+                    "id": "groundwater.over_extraction",
+                    "label": "Groundwater over-extraction",
+                    "type": "stress",
+                    "n_mws": 3,
+                    "mws": [
+                      { "id": "12_313813", "intensity": 68.3 },
+                      { "id": "12_315443", "intensity": 53.6 },
+                      { "id": "12_317253", "intensity": 52.1 }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
         ]
       }
     ],
@@ -524,10 +582,11 @@ A session for a whole block. Send the state, district and block names (no id) an
 }
 ```
 
-- `n_mws` at the top is the number of micro-watersheds in the block; in each stress it is the number where that stress is triggered.
-- Only stresses triggered in at least one micro-watershed are listed, most micro-watersheds first.
-- `mws` lists the micro-watersheds in SEFT's order, not sorted by intensity. Each `id` can be used as `mws_id` to open an MWS session for that micro-watershed.
-- `intensity` is how strong the stress is in that micro-watershed, 0 to 100, as SEFT gives it (the same value as `triggered_stresses[].intensity` in a village session).
+- `observed_stresses` has the same nesting, ids, order and `n_mws` as in `block_analysis`, so the two can be matched by id. Notes, shares and mean intensities are only in `block_analysis`.
+- `n_mws` at the top is the number of micro-watersheds in the block; in a stress or a pattern it is the number where that one is triggered.
+- `mws` is listed for patterns only. For all the micro-watersheds of a stress, combine the lists of its patterns with `type: "stress"` and remove duplicates: one micro-watershed can be under several patterns. (A stress that is itself an opportunity, such as `agriculture.agroforestry_opportunity`, has patterns with `type: "opportunity"`; combine the patterns whose `type` is the stress's.)
+- `mws` is in SEFT's order, not sorted by intensity. Each `id` can be used as `mws_id` to open an MWS session for that micro-watershed.
+- `intensity` is how strong that pattern is in that micro-watershed, 0 to 100. The intensity of a stress, as in a village session's `triggered_stresses`, is the highest of its patterns'.
 
 ## 4. Polling a `preparing` session
 
@@ -839,9 +898,14 @@ interface BlockAnalysis {
     raw_total: number | null;
   };
   context: Record<string, Record<string, number>>; // e.g. { aquifer: { alluvium: 1.0 } }, shares 0 to 1
-  observed_stresses: BlockStress[];
-  notes: { id: string; label: string; public_note: string | null; type: string | null }[];
-  schemes: { id: string; name: string; n_mws: number; share: number }[];
+  observed_stresses: BlockSystem[]; // only what is triggered in the block
+  schemes: {
+    id: string;
+    name: string;
+    n_mws: number;
+    share: number;
+    patterns: BlockReason[];    // most micro-watersheds first
+  }[];
   interventions: {
     id: string;
     name: string;
@@ -849,6 +913,8 @@ interface BlockAnalysis {
     category: string | null;
     n_mws: number;
     share: number;
+    patterns: BlockReason[];    // most micro-watersheds first
+    scheme_ids: string[];       // ids in schemes
   }[];
   waterbodies: {
     n_waterbodies: number;
@@ -862,13 +928,39 @@ interface BlockAnalysis {
   versions: { library: string; knowledge: string };
 }
 
+interface BlockReason {         // a pattern an intervention or scheme responds to
+  id: string;                   // pattern id, usually also in observed_stresses
+  label: string;
+  n_mws: number;                // micro-watersheds where it is a reason
+}
+
+interface BlockSystem {
+  id: string;                   // production system, e.g. "agriculture"
+  label: string;
+  stresses: BlockStress[];
+}
+
 interface BlockStress {
   id: string;                   // e.g. "agriculture.water_security"
   label: string;
-  n_mws: number;                // micro-watersheds where it is triggered
+  type: PatternType;
+  n_mws: number;                // micro-watersheds where it is triggered; 0 if only its opportunities are
   share: number;                // n_mws / identity.n_mws, 0 to 1
   mean_intensity: number | null;
   public_note: string | null;
+  pathways: {
+    group: string | null;       // e.g. "groundwater"; null for a pattern directly under the stress
+    group_label: string | null;
+    patterns: {
+      id: string;               // e.g. "groundwater.over_extraction"
+      label: string;
+      type: PatternType;        // an "opportunity" is not in the stress's own numbers
+      n_mws: number;
+      share: number;            // n_mws / identity.n_mws, 0 to 1
+      mean_intensity: number | null;
+      public_note: string | null; // same text as in GET /v1/patterns
+    }[];
+  }[];
 }
 
 interface BlockPatterns {
@@ -876,15 +968,30 @@ interface BlockPatterns {
   district: string;
   tehsil: string;
   n_mws: number;                // micro-watersheds in the block
-  stresses: {
-    id: string;                 // same ids as BlockStress.id
+  observed_stresses: {          // nested as BlockAnalysis.observed_stresses
+    id: string;                 // production system, as BlockSystem.id
     label: string;
-    n_mws: number;              // micro-watersheds where it is triggered
-    mws: {
-      id: string;               // a micro-watershed where it is triggered; usable as Entity.mws_id
-      intensity: number | null; // of this stress there, 0 to 100
-    }[];                        // in SEFT's order, not sorted
-  }[];                          // most micro-watersheds first
+    stresses: {
+      id: string;               // as BlockStress.id
+      label: string;
+      type: PatternType;
+      n_mws: number;            // micro-watersheds where it is triggered; 0 if only its opportunities are
+      pathways: {
+        group: string | null;   // null for a pattern directly under the stress
+        group_label: string | null;
+        patterns: {
+          id: string;           // e.g. "groundwater.over_extraction"
+          label: string;
+          type: PatternType;
+          n_mws: number;
+          mws: {
+            id: string;         // a micro-watershed where it is triggered; usable as Entity.mws_id
+            intensity: number | null; // of this pattern there, 0 to 100
+          }[];                  // in SEFT's order, not sorted
+        }[];
+      }[];
+    }[];
+  }[];
   versions: { library: string; knowledge: string };
 }
 ```
@@ -1057,7 +1164,7 @@ Switch on `error.code`; `message` is human-readable and may change.
 - [ ] Show the question box for `kind` `"mws"`, `"waterbody"` and `"village"`, and follow-ups for `"mws"` and `"waterbody"`. A block (`"tehsil"`) has neither.
 - [ ] In Commons Connect, send the current `screen` with each `/diagnose` question.
 - [ ] To offer an AI opinion, send it as a question to `/diagnose`; `include_llm_opinion` no longer exists.
-- [ ] For a block, send `type: "analysis"` or `"patterns"`; link each `block_patterns.stresses[].mws[].id` to an MWS session.
+- [ ] For a block, send `type: "analysis"` or `"patterns"`; link each `mws[].id` under a pattern of `block_patterns` to an MWS session.
 - [ ] While `/diagnose` is running, show a loader and block sending another question on that session; client timeout at least 120 s.
 - [ ] Render `reply.answer` as markdown; highlight `reply.pattern_ids`; show a hint when `reply.in_scope` is `false`.
 - [ ] On page reload, restore the chat from `GET /v1/sessions/{id}` → `turns`.

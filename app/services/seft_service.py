@@ -9,11 +9,13 @@ import json
 import logging
 import multiprocessing
 import re
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from core_seft import CacheMiss, Session, UnknownEntity
+from core_seft.tehsil import _mws_touching
 from seft.util import slug
 
 from app.api.errors import AppError
@@ -82,7 +84,7 @@ def _run_analyse(entity: dict[str, str], answers: dict[str, str]) -> dict[str, A
 
 
 def _run_block(entity: dict[str, str]) -> dict[str, Any]:
-    """A whole block: SEFT's summary, or the stress -> MWS ids lists built from every MWS."""
+    """A whole block: SEFT's summary, or the MWSs where each pattern is triggered."""
     assert _session is not None
     where = {
         "state": entity["state"],
@@ -91,34 +93,179 @@ def _run_block(entity: dict[str, str]) -> dict[str, Any]:
         "fetch": False,
     }
     if entity["type"] == "patterns":
-        return block_patterns(_session.tehsil_entities("mws", **where))
+        listing = _session.tehsil_entities("mws", **where)
+        return block_patterns(listing, Path(_session.knowledge_dir))
     result: dict[str, Any] = _session.analyse("tehsil", **where).to_dict()
+    records = _home_records(entity)
+    knowledge_dir = Path(_session.knowledge_dir)
+    result["observed_stresses"] = block_stresses(result, records, knowledge_dir)
+    link_to_patterns(result, records, knowledge_dir)
     return result
 
 
-def block_patterns(listing: dict[str, Any]) -> dict[str, Any]:
-    """For each stress, the block's MWSs where it is triggered, with its intensity in each.
-    Only MWSs whose home is the block count, as in SEFT's block summary; MWSs that only touch
-    the block are left out."""
-    mws = [m for m in listing.get("entities") or [] if m.get("in_tehsil") == "home"]
-    stresses: dict[str, dict[str, Any]] = {}
-    for m in mws:
-        for stress in m.get("observed_stresses") or []:
-            if stress.get("status") != "triggered":
+def _home_records(entity: dict[str, str]) -> list[dict[str, Any]]:
+    """SEFT's scored records of the MWSs whose home is the block, the ones its summary counts.
+    An internal SEFT function: its public calls leave out why an intervention was suggested."""
+    records = _mws_touching(
+        _session, entity["state"], entity["district"], entity["block"], fetch=False
+    )
+    return [r for r in records if r.get("tehsil") == entity["block"]]
+
+
+def link_to_patterns(
+    result: dict[str, Any], records: list[dict[str, Any]], knowledge_dir: Path
+) -> None:
+    """Add to each intervention and scheme of the block the patterns it responds to, with the
+    number of MWSs where it does, and to each intervention the block's schemes that fund it."""
+    graph = _read_knowledge(knowledge_dir, "causal_graph.json")["stresses"]
+    labels = {r["id"]: r["label"] for r in graph}
+    specs = _read_knowledge(knowledge_dir, "interventions.json")["interventions"]
+    funded_by = {i["id"]: i.get("schemes") or [] for i in specs}
+
+    def linked(kind: str) -> list[dict[str, Any]]:
+        reasons: dict[str, Counter[str]] = {}
+        for record in records:
+            for item in record.get(kind) or []:
+                # SEFT's summary counts only the interventions that suit the MWS
+                if kind == "schemes" or item["fit"] == "suited":
+                    reasons.setdefault(item["id"], Counter()).update(item["because"])
+        return [
+            row
+            | {
+                "patterns": [
+                    {"id": pattern_id, "label": labels[pattern_id], "n_mws": n}
+                    for pattern_id, n in sorted(
+                        reasons.get(row["id"], Counter()).items(), key=lambda x: (-x[1], x[0])
+                    )
+                ]
+            }
+            for row in result.get(kind) or []
+        ]
+
+    result["schemes"] = linked("schemes")
+    in_block = {s["id"] for s in result["schemes"]}
+    result["interventions"] = [
+        i | {"scheme_ids": [s for s in funded_by.get(i["id"], []) if s in in_block]}
+        for i in linked("interventions")
+    ]
+
+
+def block_stresses(
+    summary: dict[str, Any], records: list[dict[str, Any]], knowledge_dir: Path
+) -> list[dict[str, Any]]:
+    """The block's triggered stresses, nested as in mws_patterns: production system -> observed
+    stress -> pathway group -> patterns. SEFT's summary stops at the stress; the patterns are
+    counted here from the records of the block's home MWSs."""
+    taxonomy = _read_knowledge(knowledge_dir, "taxonomy.json")
+    rules = {r["id"]: r for r in _read_knowledge(knowledge_dir, "causal_graph.json")["stresses"]}
+    groups = {g["id"]: g for g in taxonomy["groups"]}
+    counted = {s["id"]: s for s in summary.get("observed_stresses") or []}
+
+    # (stress, pattern) -> the MWSs where both are triggered. A pattern can be
+    # triggered where the stress's production system is absent; SEFT doesn't count it there.
+    found: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for record in records:
+        # In a record "stress" holds the patterns, and "pathways" the observed stresses
+        patterns = {i: p for i, p in record["stress"].items() if p["status"] == "triggered"}
+        for stress_id, stress in record["pathways"].items():
+            if stress["status"] != "triggered":
                 continue
-            entry = stresses.setdefault(
-                stress["id"], {"id": stress["id"], "label": stress.get("label"), "mws": []}
+            for pattern_id, p in patterns.items():
+                mws = {"id": str(record["uid"]), "intensity": p.get("intensity")}
+                found.setdefault((stress_id, pattern_id), []).append(mws)
+
+    def pattern(stress: dict[str, Any], stress_id: str, pattern_id: str) -> dict[str, Any] | None:
+        rule = rules[pattern_id]
+        # SEFT reports a stress's opportunities apart from it, as "<stress id>:opportunity"
+        key = stress_id if rule["type"] == stress["type"] else f"{stress_id}:{rule['type']}"
+        hits = found.get((key, pattern_id))
+        if not hits:
+            return None
+        values = [m["intensity"] for m in hits if m["intensity"] is not None]
+        return {
+            "id": pattern_id,
+            "label": rule["label"],
+            "type": rule["type"],
+            "n_mws": len(hits),
+            "share": round(len(hits) / len(records), 3),
+            "mean_intensity": round(sum(values) / len(values), 1) if values else None,
+            "public_note": _clean(rule.get("public_note")),
+            "mws": hits,  # only in the response for type "patterns"
+        }
+
+    systems = []
+    for system in taxonomy["production_systems"]:
+        stresses = []
+        for stress in system["observed_stresses"]:
+            stress_id = f"{system['id']}.{stress['id']}"
+            pathways = []
+            for pathway_id in stress["pathways"]:
+                group = groups.get(pathway_id)  # None: a pattern directly under the stress
+                ids = group["children"] if group else [pathway_id]
+                rows = [row for i in ids if (row := pattern(stress, stress_id, i))]
+                if rows:
+                    pathways.append(
+                        {
+                            "group": group["id"] if group else None,
+                            "group_label": group["label"] if group else None,
+                            "patterns": rows,
+                        }
+                    )
+            total = counted.get(stress_id)
+            if not total and not pathways:
+                continue
+            # No total: only patterns of the other type (opportunities) were found
+            total = total or {"n_mws": 0, "share": 0.0}
+            stresses.append(
+                {
+                    "id": stress_id,
+                    "label": stress["label"],
+                    "type": stress["type"],
+                    "n_mws": total["n_mws"],
+                    "share": total["share"],
+                    "mean_intensity": total.get("mean_intensity"),
+                    "public_note": _clean(total.get("public_note")),
+                    "pathways": pathways,
+                }
             )
-            entry["mws"].append({"id": str(m["uid"]), "intensity": stress.get("intensity")})
-    rows = [s | {"n_mws": len(s["mws"])} for s in stresses.values()]
+        if stresses:
+            systems.append({"id": system["id"], "label": system["label"], "stresses": stresses})
+    return systems
+
+
+def _read_knowledge(knowledge_dir: Path, name: str) -> dict[str, Any]:
+    content: dict[str, Any] = json.loads((knowledge_dir / name).read_text(encoding="utf-8"))
+    return content
+
+
+def block_patterns(listing: dict[str, Any], knowledge_dir: Path) -> dict[str, Any]:
+    """The MWSs where each pattern is triggered, with its intensity there, nested as in
+    block_stresses. Only MWSs whose home is the block count, as in SEFT's block summary; MWSs
+    that only touch the block are left out."""
+    records = [
+        {
+            "uid": m["uid"],
+            "pathways": {s["id"]: s for s in m.get("observed_stresses") or []},
+            "stress": {p["id"]: p for p in m.get("pathways") or []},
+        }
+        for m in listing.get("entities") or []
+        if m.get("in_tehsil") == "home"
+    ]
+    n_mws = Counter(
+        stress_id
+        for record in records
+        for stress_id, stress in record["pathways"].items()
+        if stress["status"] == "triggered"
+    )
+    totals = [{"id": i, "n_mws": n, "share": round(n / len(records), 3)} for i, n in n_mws.items()]
     return {
         "kind": "tehsil",
         "type": "patterns",
         "state": listing.get("state"),
         "district": listing.get("district"),
         "tehsil": listing.get("tehsil"),
-        "n_mws": len(mws),
-        "stresses": sorted(rows, key=lambda r: (-r["n_mws"], r["id"])),
+        "n_mws": len(records),
+        "observed_stresses": block_stresses({"observed_stresses": totals}, records, knowledge_dir),
         "library_version": listing.get("library_version"),
         "knowledge_version": listing.get("knowledge_version"),
     }
@@ -134,14 +281,10 @@ def _run_mws_patterns() -> dict[str, Any]:
 def mws_patterns(knowledge_dir: Path, library: str, knowledge: str) -> dict[str, Any]:
     """Every micro-watershed pattern in SEFT's knowledge files, grouped as SEFT groups them:
     production system -> observed stress -> pathway group -> patterns."""
-
-    def read(name: str) -> dict[str, Any]:
-        content: dict[str, Any] = json.loads((knowledge_dir / name).read_text(encoding="utf-8"))
-        return content
-
-    taxonomy = read("taxonomy.json")
-    rules = {r["id"]: r for r in read("causal_graph.json")["stresses"]}
-    signal_labels = {s["id"]: s.get("label") for s in read("signals.json")["signals"]}
+    taxonomy = _read_knowledge(knowledge_dir, "taxonomy.json")
+    rules = {r["id"]: r for r in _read_knowledge(knowledge_dir, "causal_graph.json")["stresses"]}
+    signals = _read_knowledge(knowledge_dir, "signals.json")["signals"]
+    signal_labels = {s["id"]: s.get("label") for s in signals}
     groups = {g["id"]: g for g in taxonomy["groups"]}
 
     def pattern(pattern_id: str) -> dict[str, Any]:
@@ -728,19 +871,13 @@ def _versions(result: dict[str, Any]) -> Versions:
 
 def to_block_analysis(result: dict[str, Any]) -> BlockAnalysis:
     """SEFT's block summary, minus the parts that are always empty for a block (questions,
-    answers) and the names repeated in identity."""
+    answers), the names repeated in identity and the notes repeated in observed_stresses."""
     return BlockAnalysis(
         intro_note=_clean(result.get("intro_note")),
         identity=result["identity"],
         mix=result.get("mix") or {},
         context=result.get("context") or {},
-        observed_stresses=[
-            s | {"public_note": _clean(s.get("public_note"))}
-            for s in result.get("observed_stresses") or []
-        ],
-        notes=[
-            n | {"public_note": _clean(n.get("public_note"))} for n in result.get("notes") or []
-        ],
+        observed_stresses=result.get("observed_stresses") or [],
         schemes=result.get("schemes") or [],
         interventions=result.get("interventions") or [],
         waterbodies=result.get("waterbodies"),
@@ -755,6 +892,6 @@ def to_block_patterns(result: dict[str, Any]) -> BlockPatterns:
         district=result["district"],
         tehsil=result["tehsil"],
         n_mws=result["n_mws"],
-        stresses=result["stresses"],
+        observed_stresses=result["observed_stresses"],
         versions=_versions(result),
     )

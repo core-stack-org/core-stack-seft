@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, model_validator
 Language = Literal["en", "hi"]
 # The app a session belongs to. A new platform needs its code here and a line in SCREENS
 # in app/prompts/__init__.py.
+PatternType = Literal["stress", "opportunity"]
 Platform = Literal["KYL", "CC"]  # Know Your Landscape, Commons Connect
 Status = Literal["preparing", "ready", "failed"]
 EntityKind = Literal["mws", "waterbody", "village", "tehsil"]  # "tehsil" is a whole block
@@ -248,20 +249,45 @@ class BlockIdentity(BaseModel):
     area_ha: float | None = None
 
 
-class BlockStress(BaseModel):
-    id: str  # stress group, e.g. "agriculture.water_security"
+class BlockPattern(BaseModel):
+    id: str  # as in Analysis.patterns, e.g. "groundwater.over_extraction"
     label: str
+    type: PatternType  # an "opportunity" under a stress is not in the stress's own numbers
     n_mws: int  # micro-watersheds of the block where it is triggered
     share: float  # n_mws / all micro-watersheds of the block, 0 to 1
     mean_intensity: float | None = None
-    public_note: str | None = None
+    public_note: str | None = None  # as in CataloguePattern
 
 
-class BlockNote(BaseModel):
-    id: str
+class BlockPathway(BaseModel):
+    group: str | None = None  # e.g. "groundwater"; null for a pattern directly under the stress
+    group_label: str | None = None
+    patterns: list[BlockPattern]
+
+
+class BlockStress(BaseModel):
+    id: str  # stress group, e.g. "agriculture.water_security"
     label: str
+    type: PatternType
+    n_mws: int  # micro-watersheds where it is triggered; 0 if only its opportunities are
+    share: float  # n_mws / all micro-watersheds of the block, 0 to 1
+    mean_intensity: float | None = None
     public_note: str | None = None
-    type: str | None = None  # e.g. "stress"
+    pathways: list[BlockPathway]
+
+
+class BlockSystem(BaseModel):
+    id: str  # production system, e.g. "agriculture"
+    label: str
+    stresses: list[BlockStress]
+
+
+class BlockReason(BaseModel):
+    """A pattern an intervention or scheme responds to."""
+
+    id: str  # as BlockPattern.id; may be missing from observed_stresses, so it has its label
+    label: str
+    n_mws: int  # micro-watersheds where the pattern is a reason for the intervention or scheme
 
 
 class BlockScheme(BaseModel):
@@ -269,6 +295,7 @@ class BlockScheme(BaseModel):
     name: str
     n_mws: int
     share: float
+    patterns: list[BlockReason]  # most micro-watersheds first
 
 
 class BlockIntervention(BaseModel):
@@ -278,6 +305,8 @@ class BlockIntervention(BaseModel):
     category: str | None = None
     n_mws: int
     share: float
+    patterns: list[BlockReason]  # most micro-watersheds first
+    scheme_ids: list[str]  # schemes in BlockAnalysis.schemes that fund it
 
 
 class BlockWaterbodyRule(BaseModel):
@@ -303,8 +332,7 @@ class BlockAnalysis(BaseModel):
     identity: BlockIdentity
     mix: dict[str, Any]  # shares of each production system, dominant, present
     context: dict[str, dict[str, float]]  # e.g. {"aquifer": {"alluvium": 1.0}}, shares 0 to 1
-    observed_stresses: list[BlockStress]
-    notes: list[BlockNote]
+    observed_stresses: list[BlockSystem]  # only what is triggered in the block
     schemes: list[BlockScheme]
     interventions: list[BlockIntervention]
     waterbodies: BlockWaterbodies | None = None  # null when the waterbodies are not downloaded
@@ -314,14 +342,35 @@ class BlockAnalysis(BaseModel):
 
 class BlockPatternMws(BaseModel):
     id: str  # micro-watershed id, usable as Entity.mws_id
-    intensity: float | None = Field(default=None, ge=0, le=100)  # of the stress in this MWS
+    intensity: float | None = Field(default=None, ge=0, le=100)  # of the pattern in this MWS
+
+
+class BlockPatternPlaces(BaseModel):
+    id: str  # as BlockPattern.id
+    label: str
+    type: PatternType
+    n_mws: int
+    mws: list[BlockPatternMws]  # the block's micro-watersheds where this pattern is triggered
+
+
+class BlockPatternPathway(BaseModel):
+    group: str | None = None  # null for a pattern directly under the stress
+    group_label: str | None = None
+    patterns: list[BlockPatternPlaces]
 
 
 class BlockPatternStress(BaseModel):
-    id: str  # stress group, as in BlockAnalysis.observed_stresses
+    id: str  # as BlockStress.id
     label: str
-    n_mws: int
-    mws: list[BlockPatternMws]  # the block's micro-watersheds where this stress is triggered
+    type: PatternType
+    n_mws: int  # micro-watersheds where it is triggered; 0 if only its opportunities are
+    pathways: list[BlockPatternPathway]
+
+
+class BlockPatternSystem(BaseModel):
+    id: str  # as BlockSystem.id
+    label: str
+    stresses: list[BlockPatternStress]
 
 
 class BlockPatterns(BaseModel):
@@ -329,7 +378,7 @@ class BlockPatterns(BaseModel):
     district: str
     tehsil: str
     n_mws: int  # micro-watersheds of the block
-    stresses: list[BlockPatternStress]  # most micro-watersheds first
+    observed_stresses: list[BlockPatternSystem]  # nested as in BlockAnalysis
     versions: Versions
 
 
@@ -438,8 +487,6 @@ class SessionView(BaseModel):
 
 # --- Pattern catalogue (/patterns) ---
 
-PatternType = Literal["stress", "opportunity"]
-
 
 class CatalogueSignal(BaseModel):
     id: str
@@ -464,7 +511,7 @@ class CataloguePathway(BaseModel):
 
 
 class CatalogueStress(BaseModel):
-    id: str  # as in Analysis.stress_groups and BlockPatterns.stresses
+    id: str  # as in Analysis.stress_groups and BlockStress.id
     label: str
     type: PatternType | None = None
     public_note: str | None = None

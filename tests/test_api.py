@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.services.seft_service import NotDownloaded, block_patterns
+from app.services.seft_service import NotDownloaded
 
 HEADERS = {"X-API-Key": "test-key", "X-User-Id": "user-1"}
 ENTITY = {"state": "Jharkhand", "district": "Godda", "block": "Basantrai", "mws_id": "12_313813"}
@@ -204,18 +204,52 @@ def block_result() -> dict[str, Any]:
         "context": {"aquifer": {"alluvium": 1.0}},
         "observed_stresses": [
             {
-                "id": "agriculture.water_security",
-                "label": "Water security issues",
-                "n_mws": 8,
-                "share": 0.5,
-                "mean_intensity": 61.7,
-                "public_note": "Water for crops is under pressure.",
+                "id": "agriculture",
+                "label": "Agriculture",
+                "stresses": [
+                    {
+                        "id": "agriculture.water_security",
+                        "label": "Water security issues",
+                        "type": "stress",
+                        "n_mws": 8,
+                        "share": 0.5,
+                        "mean_intensity": 61.7,
+                        "public_note": "Water for crops is under pressure.",
+                        "pathways": [
+                            {
+                                "group": "groundwater",
+                                "group_label": "Groundwater",
+                                "patterns": [
+                                    {
+                                        "id": "groundwater.over_extraction",
+                                        "label": "Groundwater over-extraction",
+                                        "type": "stress",
+                                        "n_mws": 3,
+                                        "share": 0.188,
+                                        "mean_intensity": 58.0,
+                                        "public_note": "Pumped faster than recharged.",
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
             }
         ],
         "notes": [{"id": "agriculture.water_security", "label": "Water", "type": "stress"}],
-        "schemes": [{"id": "pmfby", "name": "PMFBY", "n_mws": 8, "share": 0.5}],
+        "schemes": [
+            {"id": "pmfby", "name": "PMFBY", "n_mws": 8, "share": 0.5, "patterns": [DROUGHT]}
+        ],
         "interventions": [
-            {"id": "farm_pond", "name": "Farm ponds", "side": "supply", "n_mws": 9, "share": 0.56}
+            {
+                "id": "farm_pond",
+                "name": "Farm ponds",
+                "side": "supply",
+                "n_mws": 9,
+                "share": 0.56,
+                "patterns": [DROUGHT],
+                "scheme_ids": ["pmfby"],
+            }
         ],
         "waterbodies": {
             "n_waterbodies": 332,
@@ -239,35 +273,48 @@ def block_result() -> dict[str, Any]:
 
 
 def block_patterns_result() -> dict[str, Any]:
-    return block_patterns(
-        {
-            "state": "Jharkhand",
-            "district": "Godda",
-            "tehsil": "Basantrai",
-            "library_version": "0.5.5",
-            "knowledge_version": "0.5.5",
-            "entities": [
-                {"uid": "12_1", "in_tehsil": "home", "observed_stresses": [WATER, SOIL]},
-                {"uid": "12_2", "in_tehsil": "home", "observed_stresses": [WATER]},
-                {"uid": "12_3", "in_tehsil": "home", "observed_stresses": []},
-                {"uid": "12_9", "in_tehsil": "touching", "observed_stresses": [SOIL]},
-            ],
-        }
-    )
+    result = block_result()
+    return {
+        "type": "patterns",
+        "state": result["state"],
+        "district": result["district"],
+        "tehsil": result["tehsil"],
+        "n_mws": 16,
+        "observed_stresses": [
+            {
+                "id": "agriculture",
+                "label": "Agriculture",
+                "stresses": [
+                    {
+                        "id": "agriculture.water_security",
+                        "label": "Water security issues",
+                        "type": "stress",
+                        "n_mws": 8,
+                        "pathways": [
+                            {
+                                "group": "groundwater",
+                                "group_label": "Groundwater",
+                                "patterns": [
+                                    {
+                                        "id": "groundwater.over_extraction",
+                                        "label": "Groundwater over-extraction",
+                                        "type": "stress",
+                                        "n_mws": 1,
+                                        "mws": [{"id": "12_313813", "intensity": 68.3}],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "library_version": "0.5.5",
+        "knowledge_version": "0.5.5",
+    }
 
 
-WATER = {
-    "id": "agriculture.water_security",
-    "label": "Water security",
-    "status": "triggered",
-    "intensity": 55.8,
-}
-SOIL = {
-    "id": "agriculture.land_soil",
-    "label": "Land and soil",
-    "status": "triggered",
-    "intensity": 36.0,
-}
+DROUGHT = {"id": "drought.kharif_drought", "label": "Kharif drought", "n_mws": 1}
 
 
 class FakeSeft:
