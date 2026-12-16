@@ -8,7 +8,7 @@ from app.prompts import OPINION_PROMPT_VERSION, fill, load
 from app.schemas.api import LlmOpinion, OpinionOutput
 from app.services.diagnosis import answers_as_text, package_json
 from app.services.llm_service import LlmService
-from app.services.seft_service import SeftService
+from app.services.seft_service import NOT_DOWNLOADED, SeftService
 from app.sessions.store import SessionData
 
 logger = logging.getLogger(__name__)
@@ -160,6 +160,9 @@ async def make(
     """One LLM call, retried once. Raises ValueError (bad reply) or AppError (API down)."""
     assert session.seft_result is not None
     data = await seft.entity_data(session.entity, session.seft_result)
+    own = data.get(session.entity.kind)  # "mws", "waterbody" or "village": the place's own data
+    if not own or own == NOT_DOWNLOADED:
+        logger.warning("Opinion for session %s has no data for the place", session.session_id)
     system = system_prompt(session.language)
     user = package_json(build_input(session, data))
 
