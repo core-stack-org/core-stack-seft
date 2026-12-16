@@ -46,6 +46,7 @@ def create_app(
             allow_origins=settings.cors_origins,
             allow_methods=["GET", "POST"],
             allow_headers=["Content-Type", "X-API-Key", "X-User-Id"],
+            allow_private_network=True,
         )
     register_error_handlers(app)
 
