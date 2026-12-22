@@ -12,6 +12,7 @@ from app.api.routes import diagnose, follow_ups, health, patterns, sessions
 from app.config import Settings, get_settings
 from app.services.download_service import DownloadService
 from app.services.llm_providers import LlmProviders
+from app.services.search_quota import SearchQuota
 from app.services.seft_service import SeftService
 from app.sessions.store import InMemorySessionStore
 
@@ -39,6 +40,7 @@ def create_app(
     app = FastAPI(title="Ask CoRE Stack", lifespan=lifespan)
     app.state.settings = settings
     app.state.store = InMemorySessionStore()
+    app.state.search_quota = SearchQuota(settings.llm_search_daily_limit)
 
     if settings.cors_origins:
         app.add_middleware(

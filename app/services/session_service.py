@@ -23,6 +23,7 @@ from app.schemas.api import (
 from app.services import diagnosis
 from app.services.download_service import DownloadService
 from app.services.llm_providers import LlmProviders
+from app.services.search_quota import SearchQuota
 from app.services.seft_service import (
     NotDownloaded,
     SeftService,
@@ -152,6 +153,7 @@ async def diagnose(
     seft: SeftService,
     providers: LlmProviders,
     settings: Settings,
+    quota: SearchQuota,
 ) -> DiagnoseResponse:
     """Answer one question about the session's SEFT result and keep both turns."""
     _reject_block(session, "Questions are")
@@ -165,6 +167,7 @@ async def diagnose(
         llm,
         seft,
         settings,
+        quota,
         request.screen,
     )
     if not reply.in_scope:
@@ -184,6 +187,7 @@ async def diagnose(
                 turn_index=None,
                 question=request.question,
                 answer=reply.answer,
+                search=reply.search,
                 pattern_ids=[],
                 in_scope=False,
                 screen=request.screen,
@@ -198,6 +202,8 @@ async def diagnose(
             role="assistant",
             text=reply.answer,
             at=datetime.now(UTC).isoformat(),
+            sources=reply.sources,
+            based_on=reply.based_on,
             pattern_ids=reply.pattern_ids,
             in_scope=reply.in_scope,
             provider=llm.provider,
@@ -213,6 +219,9 @@ async def diagnose(
             turn_index=len(session.turns) // 2,
             question=request.question,
             answer=reply.answer,
+            sources=reply.sources,
+            based_on=reply.based_on,
+            search=reply.search,
             pattern_ids=reply.pattern_ids,
             in_scope=reply.in_scope,
             screen=request.screen,

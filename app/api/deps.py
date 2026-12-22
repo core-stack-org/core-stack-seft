@@ -9,6 +9,7 @@ from app.api.errors import AppError
 from app.config import Settings
 from app.services.download_service import DownloadService
 from app.services.llm_providers import LlmProviders
+from app.services.search_quota import SearchQuota
 from app.services.seft_service import SeftService
 from app.sessions.store import InMemorySessionStore, SessionData
 
@@ -23,7 +24,13 @@ def get_app_settings(request: Request) -> Settings:
     return settings
 
 
+def get_search_quota(request: Request) -> SearchQuota:
+    quota: SearchQuota = request.app.state.search_quota
+    return quota
+
+
 Llm = Annotated[LlmProviders, Depends(get_llm_providers)]
+Quota = Annotated[SearchQuota, Depends(get_search_quota)]
 AppSettings = Annotated[Settings, Depends(get_app_settings)]
 
 

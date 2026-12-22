@@ -13,7 +13,7 @@ from app.prompts import ANSWER_PROMPT_VERSION, OUT_OF_SCOPE, SCREENS, screen_pro
 from app.schemas.api import ChatAnswer, Platform
 from app.services.diagnosis import code_in, wrap_question
 from app.services.llm_providers import LlmProviders
-from app.services.llm_service import Message
+from app.services.llm_service import Message, Structured
 
 GOOD = ChatAnswer(
     answer="Wells are pumped faster than they refill.", pattern_ids=[PATTERN], in_scope=True
@@ -24,17 +24,24 @@ class FakeLlm:
     def __init__(self, provider: str) -> None:
         self.provider = provider
         self.model = f"{provider}-test-model"
-        self.replies: list[ChatAnswer | ValueError] = []
+        self.replies: list[ChatAnswer | Structured[ChatAnswer] | ValueError] = []
         self.calls: list[tuple[str, list[Message]]] = []  # (system, messages) per call
+        self.search: list[bool] = []  # whether each call could search
 
     async def structured(
-        self, system: str, messages: list[Message], output: Any, max_tokens: int
+        self,
+        system: str,
+        messages: list[Message],
+        output: Any,
+        max_tokens: int,
+        search: bool = False,
     ) -> Any:
         self.calls.append((system, messages))
+        self.search.append(search)
         reply = self.replies.pop(0) if self.replies else GOOD
         if isinstance(reply, ValueError):
             raise reply
-        return reply
+        return reply if isinstance(reply, Structured) else Structured(reply)
 
     async def close(self) -> None:
         pass
@@ -86,6 +93,9 @@ def test_question_gets_a_reply(client: TestClient, gemini: FakeLlm) -> None:
         "turn_index": 1,
         "question": "Why is water short?",
         "answer": GOOD.answer,
+        "sources": [],
+        "based_on": ["core_stack"],
+        "search": {"used": False, "limit_reached": False, "remaining_today": 20},
         "pattern_ids": [PATTERN],
         "in_scope": True,
         "screen": None,
@@ -374,10 +384,52 @@ def test_code_twice_gives_llm_error(client: TestClient, gemini: FakeLlm) -> None
         "const f = (x) => { return x }",
         "SELECT name FROM villages",
         "#include <stdio.h>",
+        # Without a code block, and in other languages
+        "a, b = 0, 1\nfor i in range(n):\n    a, b = b, a + b",
+        "while count < n:\n    total = a + b",
+        "fib = lambda n: n if n < 2 else fib(n - 1) + fib(n - 2)",
+        "return fib(n - 1) + fib(n - 2)",
+        "const fib = n => n < 2 ? n : fib(n - 1) + fib(n - 2);",
+        "for (let i = 2; i < n; i++) { }",
+        "years.map(y => y * 2)",
+        "console.log(series)",
+        "print(a)",
+        "ponds.append(new)",
+        "if year == 2024 then",
+        "for i in $(seq 1 10); do\n  echo $a\ndone",
+        "#!/bin/bash",
+        "In cell A3 type =A1+A2 and drag it down.",
+        "Use =SUM(B2:B10) for the total.",
+        "fib <- function(n) {",
+        "    int a = 0;\n    int b = 1;",
     ],
 )
 def test_code_is_found(text: str) -> None:
     assert code_in(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "For each village:\n- dig one pond",
+        "Area = 5 ha\nVolume = 400 x 3 = 1,200 cubic m",
+        "    Area = 20 m x 20 m = 400 sq m\n    Volume = 400 x 3 = 1,200 cubic m",
+        "if the pond is full, use it for the second crop.",
+        "Rs 2,00,000 per pond; labour 400 days;\nTotal 2,00,000 = 1,00,000 + 1,00,000",
+        "Rainfall fell (2019\u20132023) and the pond's function (storage) is lost.",
+        "\u0916\u0947\u0924 \u0924\u093e\u0932\u093e\u092c (\u092e\u0928\u0930\u0947\u0917\u093e)",
+        "1. Works\n    - Farm ponds (20 m x 20 m);\n    - Check dams (2 per stream);",
+        "[Name of the gram panchayat]\n[Date]",
+        "Return the form to the block office by 15 June.",
+        "Rainfall => recharge => wells",
+        "while (as noted) the wells dry up",
+        "Please print (and sign) two copies.",
+        "a range (from 2 to 5 m) of depths",
+        "The site = NH48 - near the bridge",
+    ],
+)
+def test_proposal_text_is_not_code(text: str) -> None:
+    assert code_in(text) == []
 
 
 def test_a_proposal_is_not_code() -> None:

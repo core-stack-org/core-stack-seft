@@ -433,12 +433,45 @@ class DiagnoseRequest(BaseModel):
     screen: str | None = None
 
 
+# What an answer drew on: CoRE Stack's data and analysis, web search results, the model's
+# general knowledge
+Basis = Literal["core_stack", "web", "general_knowledge"]
+BASES: tuple[Basis, ...] = ("core_stack", "web", "general_knowledge")  # the order shown
+
+
+class CitedPage(BaseModel):
+    """A page the model cites as [id] in its answer."""
+
+    id: int
+    title: str
+    url: str
+
+
 class ChatAnswer(BaseModel):
     """What the LLM must return for each question."""
 
     answer: str  # markdown; no length limit, since it may be a whole proposal or report
+    sources: list[CitedPage] = []  # pages from its web searches, cited as [id]
+    based_on: list[Basis] = []
     pattern_ids: list[str]  # ids of the SEFT patterns the answer is about
     in_scope: bool  # false when SEFT's output can't answer the question
+
+
+class Source(BaseModel):
+    """A web page an answer cites as [id]. Only pages that came back from the question's own
+    searches are kept."""
+
+    id: int  # 1, 2, ... in the order first cited
+    title: str
+    url: str
+    site: str  # e.g. "downtoearth.org.in"
+    date: str | None = None  # as the search engine gives it; often unknown
+
+
+class SearchInfo(BaseModel):
+    used: bool  # the answer searched the web (counted against the daily limit)
+    limit_reached: bool  # the user had no searches left today, so none was made
+    remaining_today: int  # questions with a search the user can still ask today
 
 
 class Reply(BaseModel):
@@ -446,7 +479,10 @@ class Reply(BaseModel):
     # question, which is not saved, so the next question does not count it
     turn_index: int | None
     question: str
-    answer: str  # markdown
+    answer: str  # markdown; [n] cites sources[n - 1]
+    sources: list[Source] = []
+    based_on: list[Basis] = []
+    search: SearchInfo
     pattern_ids: list[str]  # only ids that exist in this session's SEFT result
     in_scope: bool  # false: off-topic or not in SEFT's data; KYL can show a hint
     screen: str | None = None  # as sent in the request
@@ -462,6 +498,8 @@ class Turn(BaseModel):
     text: str
     at: str  # ISO 8601 UTC
     # Set on assistant turns only
+    sources: list[Source] = []
+    based_on: list[Basis] = []
     pattern_ids: list[str] = []
     in_scope: bool | None = None
     provider: str | None = None

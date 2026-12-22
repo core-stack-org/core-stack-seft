@@ -28,8 +28,12 @@ class Settings(BaseSettings):
 
     # LLM: shared
     llm_default_provider: Literal["gemini", "claude"] = "gemini"  # used when /diagnose names none
-    llm_max_tokens_chat: int = 4000  # per answer; Gemini counts its thinking tokens in this too
-    llm_timeout_s: int = 60
+    llm_max_tokens_chat: int = 16000  # per answer; Gemini counts its thinking tokens in this too
+    llm_timeout_s: int = 120  # an answer that searches the web can take a minute
+    # Web search in /diagnose: searches the model may make for one question, and questions
+    # with a search per user per day (India's date)
+    llm_search_max_uses: int = 5
+    llm_search_daily_limit: int = 20
     chat_history_turns: int = 4  # earlier question+answer pairs sent with each new question
 
     # LLM: Claude

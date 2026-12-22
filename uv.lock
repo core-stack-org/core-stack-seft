@@ -61,6 +61,7 @@ dependencies = [
     { name = "core-seft" },
     { name = "fastapi" },
     { name = "google-genai" },
+    { name = "httpx2" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "uvicorn", extra = ["standard"] },
@@ -78,9 +79,10 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.17.0" },
-    { name = "core-seft" },
+    { name = "core-seft", specifier = "==0.5.8" },
     { name = "fastapi", specifier = "==0.165.0" },
     { name = "google-genai", specifier = ">=3.7.0" },
+    { name = "httpx2", specifier = ">=2.16.2" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pydantic-settings", specifier = "==2.16.3" },
     { name = "uvicorn", extras = ["standard"], specifier = "==0.55.0" },
@@ -232,7 +234,7 @@ wheels = [
 
 [[package]]
 name = "core-seft"
-version = "0.5.5"
+version = "0.5.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
@@ -241,9 +243,9 @@ dependencies = [
     { name = "scipy" },
     { name = "shapely" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fa/2c/b01fc0fc008501319128129ff3e05e1e3476a31f98fc6beb0d98006516b0/core_seft-0.5.5.tar.gz", hash = "sha256:90c1ff69bdbc03c5f36c82175e2322091f4f90480277a24a2f354b2d3d0cde27", size = 1017082, upload-time = "2026-12-07T06:47:37.119Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e4/68/62dd991ddc57264029e266aa01f9a1b8cc2cc5ae07a562b5fa5854e3dbd6/core_seft-0.5.8.tar.gz", hash = "sha256:df81eb505b21d0e564e978ed7cfceb5e35a230b67dc428340467c07c3ac7d746", size = 701386, upload-time = "2026-12-21T18:13:48.758Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/67/f6/688ae55606e0b9ab75d7ccafa0259d677c56b1a14b1e6480e4888925570f/core_seft-0.5.5-py3-none-any.whl", hash = "sha256:b2d101e1fd4558aa6dd354a254f0455f8951e983eee20a6ec8dae40890387a87", size = 979845, upload-time = "2026-12-07T06:47:35.25Z" },
+    { url = "https://files.pythonhosted.org/packages/27/2b/42c862ed393f5d3fbbf5e6ffa51afdb08eb9192d5b71a971b02d33eaf2c3/core_seft-0.5.8-py3-none-any.whl", hash = "sha256:0283a1c352edeb368fd03186ae71202a69b709b7ed1814eee15bde0c31a4f386", size = 660074, upload-time = "2026-12-21T18:13:46.459Z" },
 ]
 
 [[package]]

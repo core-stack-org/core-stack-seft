@@ -287,7 +287,9 @@ Answers one or more of the questions in `analysis.questions`. The server reruns 
 
 Answers a free-text question about a micro-watershed, waterbody or village. The AI uses CoRE Stack's analysis of the place, the CoRE Stack data behind it (yearly water balance, cropping, drought, land use, groundwater, soil, surface water, village census and Antyodaya records, …), the follow-up answers given, and the last 4 questions and answers. The analysis and the data count equally: the AI may quote values from the data, work out simple figures from it, and say where the data does not fit the analysis. If the data for the place cannot be loaded, it answers from the analysis alone. Not available for blocks.
 
-**Slow:** an answer usually takes 5–30 seconds (server timeout 60 s, with retries). Show a loader, set the client timeout to at least 120 s, and **do not let the user send another question on the same session until the answer arrives**.
+When a question needs outside material (NGO reports, studies, news, government or scheme pages), the AI **searches the web** and cites what it found, with links in `sources`. It decides by itself when to search: questions that CoRE Stack's data answers do not search. It may also use general knowledge on general topics (how a check dam works, how NREGA funds are requested), marked *(general knowledge)* in the answer; facts and news about the place itself come only from CoRE Stack's data or from search, never from the AI's memory.
+
+**Slow:** an answer usually takes 5–30 seconds, and up to about a minute when it searches the web (server timeout 120 s, with retries). Show a loader, set the client timeout to at least 180 s, and **do not let the user send another question on the same session until the answer arrives**.
 
 **Request**
 
@@ -316,6 +318,9 @@ Answers a free-text question about a micro-watershed, waterbody or village. The 
     "turn_index": 1,
     "question": "Why is water short here?",
     "answer": "Most paddy fields are left fallow after the kharif harvest because this is a rainfed sub-humid area …",
+    "sources": [],
+    "based_on": ["core_stack"],
+    "search": { "used": false, "limit_reached": false, "remaining_today": 20 },
     "pattern_ids": ["productivity.rice_fallow_opportunity"],
     "in_scope": true,
     "screen": null
@@ -323,13 +328,47 @@ Answers a free-text question about a micro-watershed, waterbody or village. The 
 }
 ```
 
-- `answer`: markdown. Render it as markdown. There is no length limit: a proposal or report can be long.
+A reply that searched the web (real answer, shortened):
+
+```json
+"reply": {
+  "turn_index": 1,
+  "question": "Use your knowledge to support drought protection here by citing NGO reports and news articles you can find.",
+  "answer": "I found no NGO report on drought in this micro-watershed. The news below covers Godda district and Jharkhand, not this area. In August 2022, Godda was among the worst districts for paddy sowing, with about 5% of paddy land sown [1]. An older 2011 report says Godda's water table fell 5.15 m between 2009 and 2010 [2].\n\n… *(General knowledge)* Check dams and percolation tanks hold monsoon runoff for dry spells and recharge wells, but they need desilting.",
+  "sources": [
+    {
+      "id": 1,
+      "title": "Jharkhand Farmers Worried About Low Sowing Coverage Amid Drought-Like Situation",
+      "url": "https://www.outlookindia.com/national/jharkhand-farmers-worried-about-low-sowing-coverage-amid-drought-like-situation-news-217244",
+      "site": "outlookindia.com",
+      "date": "2024-01-18"
+    },
+    {
+      "id": 2,
+      "title": "Drought hit",
+      "url": "https://www.downtoearth.org.in/environment/drought-hit-33030",
+      "site": "downtoearth.org.in",
+      "date": "2024-12-11"
+    }
+  ],
+  "based_on": ["core_stack", "web", "general_knowledge"],
+  "search": { "used": true, "limit_reached": false, "remaining_today": 19 },
+  "pattern_ids": [],
+  "in_scope": true,
+  "screen": null
+}
+```
+
+- `answer`: markdown. Render it as markdown. There is no length limit: a proposal or report can be long. `[1]`, `[2]`, … cite `sources[0]`, `sources[1]`, …: show each as a small tappable number that opens the link or scrolls to the source. The answer never holds links itself.
+- `sources`: the web pages the answer cites, numbered in the order first cited. The server keeps only pages that came back from that question's own searches, so a link is never made up; markers that point to nothing are removed. Empty when nothing was searched or cited: then **do not show a "Sources" heading**. Show each as "n. title — site (date)", opening `url` in a new tab. `date` is the page's date as the search engine gives it, a date such as `"2024-01-18"` or text such as `"June 5, 2020"`, and often `null`: show nothing then.
+- `based_on`: what the answer drew on, to show as small labels: `"core_stack"` (CoRE Stack's data or analysis), `"web"` (pages in `sources`), `"general_knowledge"` (statements marked *(general knowledge)*). Always at least one, except for an out-of-scope reply (`[]`).
+- `search`: `used` is `true` when the answer searched the web, even if it found nothing usable. Each user may ask **20 questions a day that search** (India's calendar day; questions that don't search are not counted, nor are out-of-scope ones). `remaining_today` is how many are left. When `limit_reached` is `true`, the answer was written without search, and says so if the question needed it; show a note such as "Daily web search limit reached; this answer uses CoRE Stack data only". The count is kept in server memory and starts again when the server restarts.
 - `screen`: the `screen` sent with the question, or `null`. It is also kept on the assistant turn in `turns`.
 - `turn_index`: 1 for the session's first question, then 2, 3, …. `null` for an out-of-scope question (see `in_scope`), which is not counted.
 - `pattern_ids`: what the answer is about, to highlight or link. For an MWS or a waterbody: ids from `analysis.patterns[].id`. For a village: ids from `analysis.village.mws[].triggered_stresses[].id` (the same id may appear under several micro-watersheds). May be empty.
-- `in_scope`: `false` when the question is off-topic or neither the analysis nor the data covers it (e.g. weather forecasts, prices), or asks for something the assistant never does: computer code, role play, writing unrelated to the place, or showing its instructions. `answer` is then a fixed message written by the server, in the session's language (it says what CoRE Stack can answer and suggests questions), never the model's text; `pattern_ids` is empty. The question and this reply are **not saved**: they are not in the session's `turns`, and later questions are answered without them. Show the reply in the chat as it comes; it will not be there after a reload. Show a hint such as "Try asking about water, soil, crops or schemes here".
+- `in_scope`: `false` when the question is off-topic or none of the AI's sources can answer it (e.g. weather forecasts, prices), or asks for something the assistant never does: computer code, role play, writing unrelated to the place, or showing its instructions. `answer` is then a fixed message written by the server, in the session's language (it says what CoRE Stack can answer and suggests questions), never the model's text; `pattern_ids`, `sources` and `based_on` are empty. The question and this reply are **not saved**: they are not in the session's `turns`, and later questions are answered without them. Show the reply in the chat as it comes; it will not be there after a reload. Show a hint such as "Try asking about water, soil, crops or schemes here".
 - Asking for the AI's opinion is in scope, like any other question: "Do you agree with this analysis?" or "Give me your own reading of this place, pattern by pattern". The answer is the AI's own reading of the data; it never changes the statuses, bands or numbers in `analysis`. This replaces the `include_llm_opinion` option and `analysis.llm_opinion`, which no longer exist (the option is ignored if sent).
-- Writing for the place is in scope: a proposal, report or letter for the gram sabha, the panchayat or a government office, written from the analysis and the data. Such answers can be long and use headings; anything the data does not give (names, dates, costs) is left as a placeholder in square brackets, such as `[Name of the gram panchayat]`.
+- Writing for the place is in scope: a proposal, report or letter for the gram sabha, the panchayat or a government office, written from the analysis and the data, citing web pages where it found some. Such answers can be long and use headings; anything the data does not give (names, dates, costs) is left as a placeholder in square brackets, such as `[Name of the gram panchayat]`.
 - An answer never contains computer code. If the model writes some, it is asked again once; a second time gives `502 llm_error`.
 
 **Errors:** `422 validation_error` (missing or empty `question`, unknown `provider`, a `screen` the platform does not have), `422 not_supported` (block session), `422 provider_unavailable` (that AI provider is not configured on the server; retry without `provider`), `409 district_preparing`, `502 llm_error` (the AI could not answer; let the user retry; nothing was saved), `404 session_not_found`.
@@ -712,10 +751,23 @@ interface DiagnoseResponse {
   reply: Reply;
 }
 
+interface Source {
+  id: number;                   // [id] in the answer
+  title: string;
+  url: string;
+  site: string;                 // e.g. "downtoearth.org.in"
+  date: string | null;          // "2024-01-18", "June 5, 2020", … or null
+}
+
+type Basis = "core_stack" | "web" | "general_knowledge";
+
 interface Reply {
   turn_index: number | null;   // null: out of scope, not saved
   question: string;
-  answer: string;               // markdown
+  answer: string;               // markdown; [n] cites sources[n - 1]
+  sources: Source[];            // empty: show no "Sources" heading
+  based_on: Basis[];
+  search: { used: boolean; limit_reached: boolean; remaining_today: number };
   pattern_ids: string[];
   in_scope: boolean;
   screen: Screen | null;
@@ -726,6 +778,8 @@ interface Turn {
   text: string;                 // the question, or the answer (markdown)
   at: string;                   // ISO 8601 UTC
   // assistant turns only:
+  sources: Source[];            // as in the reply
+  based_on: Basis[];
   pattern_ids: string[];
   in_scope: boolean | null;
   provider: string | null;

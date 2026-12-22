@@ -5,7 +5,7 @@ Bump a prompt's version on every change to it; each answer stores the version it
 
 from pathlib import Path
 
-ANSWER_PROMPT_VERSION = "answer-7"  # system.md + answer.md (/diagnose)
+ANSWER_PROMPT_VERSION = "answer-8"  # system.md + answer.md (/diagnose)
 
 # Session language code -> the name used in prompts. A new language needs a line here,
 # one in OUT_OF_SCOPE, and its code added to `Language` in app/schemas/api.py.

@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.deps import AppSettings, CurrentSession, Llm, Seft, Store
+from app.api.deps import AppSettings, CurrentSession, Llm, Quota, Seft, Store
 from app.schemas.api import DiagnoseRequest, DiagnoseResponse
 from app.services import session_service
 
@@ -14,6 +14,7 @@ async def diagnose(
     seft: Seft,
     providers: Llm,
     settings: AppSettings,
+    quota: Quota,
     body: DiagnoseRequest,  # required: every call answers one question
 ) -> DiagnoseResponse:
-    return await session_service.diagnose(session, body, store, seft, providers, settings)
+    return await session_service.diagnose(session, body, store, seft, providers, settings, quota)
