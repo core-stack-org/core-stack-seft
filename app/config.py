@@ -15,15 +15,28 @@ class Settings(BaseSettings):
     core_stack_api_key: SecretStr | None = None
     core_seft_data: Path = Path(".seft-data")
 
+    # Login: the CoRE Stack backend that checks users' tokens for /diagnose. Without both, no
+    # question is answered
+    core_stack_auth_url: str = ""  # e.g. http://127.0.0.1:8001, without the path
+    core_stack_platform_key: SecretStr | None = None
+    core_stack_auth_timeout_s: int = 10
+
     # API
     ask_platform_keys: Annotated[list[str], NoDecode] = []
     cors_origins: Annotated[list[str], NoDecode] = []
     rate_limit_per_min: int = 20
     log_level: str = "INFO"
 
+    # Saved chats: the CoRE Stack backend's Postgres. Without db_name, chats are not saved
+    db_host: str = "127.0.0.1"
+    db_port: int = 5432
+    db_name: str = ""
+    db_user: str = ""
+    db_password: SecretStr | None = None
+
     # Sessions and workers
     redis_url: str = "redis://localhost:6379/0"
-    session_ttl_s: int = 86400
+    session_ttl_s: int = 86400  # a session leaves memory after this long without use
     seft_pool_workers: int = 2
 
     # LLM: shared

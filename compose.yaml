@@ -5,6 +5,8 @@ services:
     env_file: .env
     environment:
       CORE_SEFT_DATA: /data        # overrides the local path in .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # reaches a backend on this machine
     volumes:
       - seft-data:/data            # downloaded SEFT data survives restarts
     ports:

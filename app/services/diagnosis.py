@@ -230,11 +230,13 @@ async def answer(
     screen: str | None = None,
 ) -> Answered:
     assert session.seft_result is not None
+    user_id = session.login_user_id  # the checked one: X-User-Id is only what the app says
+    assert user_id is not None
     package = build_package(session, include_commons_connect)
     known = pattern_ids(session.seft_result)
     system = system_prompt(session, package, await place_data(session, seft), screen)
     earlier = history(session.turns, settings.chat_history_turns)
-    remaining = quota.remaining(session.user_id)
+    remaining = quota.remaining(user_id)
     may_search = remaining > 0
 
     error: ValueError | None = None
@@ -263,7 +265,7 @@ async def answer(
                 logger.warning(
                     "web search for an out-of-scope question session=%s user=%s",
                     session.session_id,
-                    session.user_id,
+                    user_id,
                 )
             # The server's reply, not the model's: whatever a crafted question got the model
             # to write is never shown
@@ -293,12 +295,12 @@ async def answer(
         if unknown:  # only the frontend uses these, so drop bad ids rather than retry
             logger.warning("llm returned unknown pattern ids %s", sorted(unknown))
         if searched:
-            quota.use(session.user_id)
+            quota.use(user_id)
             remaining -= 1
             logger.info(
                 "web search session=%s user=%s pages_found=%d cited=%d dropped=%d",
                 session.session_id,
-                session.user_id,
+                user_id,
                 len(result.pages),
                 len(sources),
                 len(reply.sources) - len(sources),

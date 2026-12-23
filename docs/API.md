@@ -13,11 +13,13 @@ The examples are real responses from micro-watershed `12_313813` and block Basan
   | Header | Value |
   | --- | --- |
   | `X-API-Key` | The platform key issued to your app |
-  | `X-User-Id` | The logged-in user's id in your app, 1–128 characters |
+  | `X-User-Id` | An id for the user in your app, 1–128 characters. Not a login: keep sending the same value for a session, before and after the user logs in |
 
-- **Sessions belong to one user.** A session created with one `X-User-Id` is invisible to every other user id (`404 session_not_found`).
-- **Sessions are not permanent.** They currently live in server memory and disappear when the server restarts. On `404 session_not_found` for a session the app created, start a new session.
-- **CORS:** the server allows `GET` and `POST` with the headers `Content-Type`, `X-API-Key` and `X-User-Id`, from the configured app origins.
+- **Login:** only `POST /v1/sessions/{id}/diagnose` and `GET /v1/sessions` (the user's chats) need one. Send the user's CoRE Stack access token with it, as `Authorization: Bearer <token>` (sections 3.4 and 3.7). Everything else works without a login.
+
+- **Sessions belong to one user.** A session created with one `X-User-Id` is invisible to every other user id (`404 session_not_found`). Once a logged-in user has asked a question in it, the login decides who may ask, and `X-User-Id` no longer matters: the session also opens on the user's other devices, for anyone who has its id.
+- **Chats are saved, other sessions are not.** A session with at least one answered question is saved for its user (section 3.7). Any other session lives in server memory: it disappears after 24 hours without use or when the server restarts. On `404 session_not_found` for a session the app created, start a new session.
+- **CORS:** the server allows `GET` and `POST` with the headers `Authorization`, `Content-Type`, `X-API-Key` and `X-User-Id`, from the configured app origins.
 
 ## 2. Flow
 
@@ -40,6 +42,7 @@ Steps 2 and 3 can be mixed in any order once the session is `ready`. A block ses
 | --- | --- | --- | --- |
 | `POST` | `/v1/sessions` | `CreateSessionRequest` | `201` `SessionCreated` |
 | `GET` | `/v1/sessions/{session_id}` | none | `200` `SessionView` |
+| `GET` | `/v1/sessions?platform=KYL` | none; login needed | `200` `ChatList` |
 | `POST` | `/v1/sessions/{session_id}/follow-ups` | `FollowUpRequest` | `200` `FollowUpResponse` |
 | `POST` | `/v1/sessions/{session_id}/diagnose` | `DiagnoseRequest` | `200` `DiagnoseResponse` |
 | `GET` | `/v1/patterns` | none | `200` `PatternCatalogue` |
@@ -289,6 +292,12 @@ Answers a free-text question about a micro-watershed, waterbody or village. The 
 
 When a question needs outside material (NGO reports, studies, news, government or scheme pages), the AI **searches the web** and cites what it found, with links in `sources`. It decides by itself when to search: questions that CoRE Stack's data answers do not search. It may also use general knowledge on general topics (how a check dam works, how NREGA funds are requested), marked *(general knowledge)* in the answer; facts and news about the place itself come only from CoRE Stack's data or from search, never from the AI's memory.
 
+**Login required.** Send the user's CoRE Stack access token in the header `Authorization: Bearer <token>`, besides the usual headers. The server checks it with CoRE Stack on every question.
+
+- The first question ties the session to that user, even if the question fails or is out of scope. The session can be created before the user logs in.
+- **A later question with another user's token is refused** (`403 not_session_owner`). The session and its chat stay as they are for their owner. When someone logs out and another user logs in, start a new session.
+- A new token of the same user is fine, so refreshing the token does not affect the session.
+
 **Slow:** an answer usually takes 5–30 seconds, and up to about a minute when it searches the web (server timeout 120 s, with retries). Show a loader, set the client timeout to at least 180 s, and **do not let the user send another question on the same session until the answer arrives**.
 
 **Request**
@@ -362,7 +371,7 @@ A reply that searched the web (real answer, shortened):
 - `answer`: markdown. Render it as markdown. There is no length limit: a proposal or report can be long. `[1]`, `[2]`, … cite `sources[0]`, `sources[1]`, …: show each as a small tappable number that opens the link or scrolls to the source. The answer never holds links itself.
 - `sources`: the web pages the answer cites, numbered in the order first cited. The server keeps only pages that came back from that question's own searches, so a link is never made up; markers that point to nothing are removed. Empty when nothing was searched or cited: then **do not show a "Sources" heading**. Show each as "n. title — site (date)", opening `url` in a new tab. `date` is the page's date as the search engine gives it, a date such as `"2024-01-18"` or text such as `"June 5, 2020"`, and often `null`: show nothing then.
 - `based_on`: what the answer drew on, to show as small labels: `"core_stack"` (CoRE Stack's data or analysis), `"web"` (pages in `sources`), `"general_knowledge"` (statements marked *(general knowledge)*). Always at least one, except for an out-of-scope reply (`[]`).
-- `search`: `used` is `true` when the answer searched the web, even if it found nothing usable. Each user may ask **20 questions a day that search** (India's calendar day; questions that don't search are not counted, nor are out-of-scope ones). `remaining_today` is how many are left. When `limit_reached` is `true`, the answer was written without search, and says so if the question needed it; show a note such as "Daily web search limit reached; this answer uses CoRE Stack data only". The count is kept in server memory and starts again when the server restarts.
+- `search`: `used` is `true` when the answer searched the web, even if it found nothing usable. Each logged-in user may ask **20 questions a day that search** (India's calendar day; questions that don't search are not counted, nor are out-of-scope ones). `remaining_today` is how many are left. When `limit_reached` is `true`, the answer was written without search, and says so if the question needed it; show a note such as "Daily web search limit reached; this answer uses CoRE Stack data only". The count is kept in server memory and starts again when the server restarts.
 - `screen`: the `screen` sent with the question, or `null`. It is also kept on the assistant turn in `turns`.
 - `turn_index`: 1 for the session's first question, then 2, 3, …. `null` for an out-of-scope question (see `in_scope`), which is not counted.
 - `pattern_ids`: what the answer is about, to highlight or link. For an MWS or a waterbody: ids from `analysis.patterns[].id`. For a village: ids from `analysis.village.mws[].triggered_stresses[].id` (the same id may appear under several micro-watersheds). May be empty.
@@ -371,7 +380,7 @@ A reply that searched the web (real answer, shortened):
 - Writing for the place is in scope: a proposal, report or letter for the gram sabha, the panchayat or a government office, written from the analysis and the data, citing web pages where it found some. Such answers can be long and use headings; anything the data does not give (names, dates, costs) is left as a placeholder in square brackets, such as `[Name of the gram panchayat]`.
 - An answer never contains computer code. If the model writes some, it is asked again once; a second time gives `502 llm_error`.
 
-**Errors:** `422 validation_error` (missing or empty `question`, unknown `provider`, a `screen` the platform does not have), `422 not_supported` (block session), `422 provider_unavailable` (that AI provider is not configured on the server; retry without `provider`), `409 district_preparing`, `502 llm_error` (the AI could not answer; let the user retry; nothing was saved), `404 session_not_found`.
+**Errors:** `422 validation_error` (missing or empty `question`, unknown `provider`, a `screen` the platform does not have), `422 not_supported` (block session), `422 provider_unavailable` (that AI provider is not configured on the server; retry without `provider`), `409 district_preparing`, `502 llm_error` (the AI could not answer; let the user retry; nothing was saved), `404 session_not_found`, `401 login_required`, `401 invalid_token`, `403 not_session_owner`, `503 auth_unavailable`.
 
 ### 3.5 `GET /v1/patterns`: every pattern SEFT checks
 
@@ -627,6 +636,47 @@ A session for a whole block. Send the state, district and block names (no id) an
 - `mws` is in SEFT's order, not sorted by intensity. Each `id` can be used as `mws_id` to open an MWS session for that micro-watershed.
 - `intensity` is how strong that pattern is in that micro-watershed, 0 to 100. The intensity of a stress, as in a village session's `triggered_stresses`, is the highest of its patterns'.
 
+### 3.7 `GET /v1/sessions`: the user's saved chats
+
+The logged-in user's chats in one app, last used first. Needs `X-API-Key` and `Authorization: Bearer <token>`; `X-User-Id` is not needed.
+
+| Query | Meaning |
+| --- | --- |
+| `platform` | Required: `KYL` or `CC`. Only that app's chats are returned |
+| `limit` | Chats per page, 1 to 100 (default 20) |
+| `offset` | Chats to skip (default 0). For the next page, add `limit` while `has_more` is `true` |
+
+**Response `200`**
+
+```json
+{
+  "chats": [
+    {
+      "session_id": "2488eb1a4e104c13b98fbbe3fccc11ef",
+      "platform": "KYL",
+      "entity": { "kind": "mws", "state": "Jharkhand", "district": "Dumka", "block": "Masalia", "mws_id": "12_305795", "waterbody_id": null, "village_id": null, "type": null },
+      "first_question": "Which water problem matters most here?",
+      "n_questions": 1,
+      "created_at": "2026-12-23T09:38:57.198424Z",
+      "updated_at": "2026-12-23T09:39:06.485841Z"
+    }
+  ],
+  "has_more": false
+}
+```
+
+- Use `first_question` as the title (up to 1000 characters, so shorten it) and `updated_at`, the time of the last answer, as the date.
+- A chat is listed after its first answered question. Out-of-scope questions don't count.
+
+**To continue a chat:**
+
+1. Call `GET /v1/sessions/{session_id}`. It returns the place (`entity`), the follow-up `answers`, the whole chat (`turns`) and the analysis. The status can be `preparing`: poll as in section 4. `turns` is already there meanwhile.
+2. Send the next question to `/diagnose` with the same `session_id`. The AI sees the last 4 questions and answers, as in any chat.
+
+The analysis is worked out again from today's data, so after a data update it can differ from what earlier answers say.
+
+**Errors:** `401 login_required`, `401 invalid_token`, `422 validation_error`, `503 auth_unavailable`, `503 history_unavailable`.
+
 ## 4. Polling a `preparing` session
 
 When `POST /v1/sessions` returns `status: "preparing"` (any kind, blocks included), the server is downloading the block's data in the background. This can take from under a minute to about 30 minutes (server timeout 1800 s). Several sessions in the same block share one download.
@@ -744,6 +794,21 @@ interface FollowUpResponse {
   changed: PatternChange[];
   analysis: Analysis;
   answers: Record<string, string>;
+}
+
+interface ChatList {
+  chats: ChatSummary[];         // last used first
+  has_more: boolean;
+}
+
+interface ChatSummary {
+  session_id: string;
+  platform: "KYL" | "CC";
+  entity: Entity;
+  first_question: string;
+  n_questions: number;
+  created_at: string;           // ISO 8601, UTC
+  updated_at: string;           // the last answer
 }
 
 interface DiagnoseResponse {
@@ -1195,9 +1260,14 @@ Switch on `error.code`; `message` is human-readable and may change.
 | Code | HTTP | Meaning | What the UI should do |
 | --- | --- | --- | --- |
 | `invalid_api_key` | 401 | `X-API-Key` missing or wrong | Configuration problem; show a generic error |
-| `missing_user_id` | 400 | `X-User-Id` missing | Send the logged-in user's id |
+| `missing_user_id` | 400 | `X-User-Id` missing | Send it |
+| `login_required` | 401 | `/diagnose` without `Authorization: Bearer <token>` | Ask the user to log in, then send the question again |
+| `invalid_token` | 401 | The login token is wrong or has expired | Refresh the token or ask the user to log in again, then send the question again |
+| `not_session_owner` | 403 | The token belongs to another user than the session; the session is unchanged | Start a new session |
+| `history_unavailable` | 503 | Saved chats can't be reached right now | Show "try again"; do not treat the chat as deleted |
+| `auth_unavailable` | 503 | CoRE Stack could not check the login | Show "try again"; the session is unchanged |
 | `validation_error` | 422 | Request body or header is invalid | Fix the request; for user input, show the message |
-| `session_not_found` | 404 | Unknown session, another user's, or lost on a server restart | Start a new session |
+| `session_not_found` | 404 | Unknown session, another user's, or a session without a chat that expired or was lost on a server restart | Start a new session |
 | `entity_not_found` | 404 | No such MWS, waterbody or village in that block, or no such block in that district | Tell the user the place was not found |
 | `district_preparing` | 409 | Session is not `ready` yet (data downloading) | Keep polling (section 4) |
 | `invalid_answer` | 422 | Follow-up answer refers to an unknown question or option, or repeats a question | Refresh questions from the latest analysis |
@@ -1211,6 +1281,7 @@ Switch on `error.code`; `message` is human-readable and may change.
 
 - [ ] Send `platform: "CC"` on `POST /v1/sessions` from Commons Connect; KYL can leave it out.
 - [ ] Send `X-API-Key`, `X-User-Id` and `Content-Type: application/json` on every `/v1` call.
+- [ ] Show the question box to logged-in users only, and send `Authorization: Bearer <token>` with each `/diagnose` question. Switch on `error.code` for `401`: `invalid_api_key` is not a login problem.
 - [ ] After `POST /v1/sessions`, branch on `status`: `ready` → render `analysis` (blocks: `block_analysis` or `block_patterns`); `preparing` → poll; `failed` → show `error` with **Try again**.
 - [ ] Poll every 5 s, then every 15 s after 2 minutes; stop on `ready`, `failed`, 35 minutes, or leaving the screen.
 - [ ] Disable follow-ups and the question box until `status` is `ready`.

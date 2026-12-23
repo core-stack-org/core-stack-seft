@@ -7,11 +7,13 @@ from fastapi import Depends, Header, Request
 
 from app.api.errors import AppError
 from app.config import Settings
+from app.services import session_service
+from app.services.auth_service import AuthService
 from app.services.download_service import DownloadService
 from app.services.llm_providers import LlmProviders
 from app.services.search_quota import SearchQuota
 from app.services.seft_service import SeftService
-from app.sessions.store import InMemorySessionStore, SessionData
+from app.sessions.store import SessionData, SessionStore
 
 
 def get_llm_providers(request: Request) -> LlmProviders:
@@ -49,8 +51,24 @@ def require_user_id(x_user_id: Annotated[str | None, Header()] = None) -> str:
     return x_user_id
 
 
-def get_store(request: Request) -> InMemorySessionStore:
-    store: InMemorySessionStore = request.app.state.store
+def get_auth(request: Request) -> AuthService:
+    auth: AuthService = request.app.state.auth
+    return auth
+
+
+async def require_login(
+    auth: Annotated[AuthService, Depends(get_auth)],
+    authorization: Annotated[str | None, Header()] = None,
+) -> str:
+    """The CoRE Stack user id behind the login token, checked with CoRE Stack on every call."""
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise AppError("login_required", 401, "Log in to ask questions")
+    return await auth.user_id(token.strip())
+
+
+def get_store(request: Request) -> SessionStore:
+    store: SessionStore = request.app.state.store
     return store
 
 
@@ -65,16 +83,30 @@ def get_downloads(request: Request) -> DownloadService:
 
 
 UserId = Annotated[str, Depends(require_user_id)]
-Store = Annotated[InMemorySessionStore, Depends(get_store)]
+LoginUserId = Annotated[str, Depends(require_login)]
+Store = Annotated[SessionStore, Depends(get_store)]
 Seft = Annotated[SeftService, Depends(get_seft)]
 Downloads = Annotated[DownloadService, Depends(get_downloads)]
 
 
 async def get_session(session_id: str, user_id: UserId, store: Store) -> SessionData:
     session = await store.get(session_id)
-    if session is None or session.user_id != user_id:
+    # A session with a login has a checked owner (get_chat_session), and must open on the
+    # user's other devices, whose X-User-Id may differ
+    if session is None or (session.login_user_id is None and session.user_id != user_id):
         raise AppError("session_not_found", 404, "Session not found")
     return session
 
 
 CurrentSession = Annotated[SessionData, Depends(get_session)]
+
+
+async def get_chat_session(
+    login_user_id: LoginUserId, session: CurrentSession, store: Store
+) -> SessionData:
+    """The session, for its logged-in user only."""
+    await session_service.check_login(session, login_user_id, store)
+    return session
+
+
+ChatSession = Annotated[SessionData, Depends(get_chat_session)]

@@ -10,11 +10,13 @@ from app.schemas.api import (
     Analysis,
     BlockAnalysis,
     BlockPatterns,
+    ChatList,
     CreateSessionRequest,
     DiagnoseRequest,
     DiagnoseResponse,
     FollowUpRequest,
     FollowUpResponse,
+    Platform,
     Reply,
     SessionCreated,
     SessionView,
@@ -32,9 +34,15 @@ from app.services.seft_service import (
     to_block_analysis,
     to_block_patterns,
 )
-from app.sessions.store import InMemorySessionStore, SessionData
+from app.sessions.store import SessionData, SessionStore
 
 logger = logging.getLogger(__name__)
+
+
+async def _reload(session: SessionData, seft: SeftService, downloads: DownloadService) -> None:
+    """A saved chat comes back without SEFT's result: work it out again."""
+    if session.seft_result is None and session.turns:
+        await _load_result(session, seft, downloads)
 
 
 async def _load_result(session: SessionData, seft: SeftService, downloads: DownloadService) -> None:
@@ -96,7 +104,7 @@ def _require_ready(session: SessionData) -> Analysis:
 async def create(
     request: CreateSessionRequest,
     user_id: str,
-    store: InMemorySessionStore,
+    store: SessionStore,
     seft: SeftService,
     downloads: DownloadService,
 ) -> SessionCreated:
@@ -120,15 +128,22 @@ async def create(
     )
 
 
+async def chats(
+    user_id: str, platform: Platform, limit: int, offset: int, store: SessionStore
+) -> ChatList:
+    found = await store.chats(user_id, platform, limit + 1, offset)  # one more: is there a next?
+    return ChatList(chats=found[:limit], has_more=len(found) > limit)
+
+
 async def view(
     session: SessionData,
-    store: InMemorySessionStore,
+    store: SessionStore,
     seft: SeftService,
     downloads: DownloadService,
 ) -> SessionView:
     if session.status != "ready":  # "failed" retries too, once the cool-down has passed
         await _load_result(session, seft, downloads)
-        await store.save(session)
+        await store.keep(session)
     block_analysis, block_patterns = _block(session)
     return SessionView(
         session_id=session.session_id,
@@ -146,11 +161,28 @@ async def view(
     )
 
 
+async def check_login(session: SessionData, login_user_id: str, store: SessionStore) -> None:
+    """Tie the session to the user of its first question. Another user's token is refused
+    later; the session stays as it is, or anyone with its id could delete the owner's chat."""
+    if session.login_user_id is None:
+        session.login_user_id = login_user_id
+        await store.keep(session)
+    elif session.login_user_id != login_user_id:
+        logger.warning(
+            "refused: login does not match session=%s owner=%s login=%s",
+            session.session_id,
+            session.login_user_id,
+            login_user_id,
+        )
+        raise AppError("not_session_owner", 403, "This session belongs to another user")
+
+
 async def diagnose(
     session: SessionData,
     request: DiagnoseRequest,
-    store: InMemorySessionStore,
+    store: SessionStore,
     seft: SeftService,
+    downloads: DownloadService,
     providers: LlmProviders,
     settings: Settings,
     quota: SearchQuota,
@@ -158,6 +190,7 @@ async def diagnose(
     """Answer one question about the session's SEFT result and keep both turns."""
     _reject_block(session, "Questions are")
     _check_screen(session, request.screen)
+    await _reload(session, seft, downloads)
     _require_ready(session)
     llm = providers.get(request.provider)
     reply = await diagnosis.answer(
@@ -177,7 +210,7 @@ async def diagnose(
         logger.warning(
             "out-of-scope question session=%s user=%s platform=%s count=%d",
             session.session_id,
-            session.user_id,
+            session.login_user_id,
             session.platform,
             session.out_of_scope_count,
         )
@@ -232,10 +265,12 @@ async def diagnose(
 async def follow_up(
     session: SessionData,
     request: FollowUpRequest,
-    store: InMemorySessionStore,
+    store: SessionStore,
     seft: SeftService,
+    downloads: DownloadService,
 ) -> FollowUpResponse:
     _reject_block(session, "Follow-up answers are")
+    await _reload(session, seft, downloads)
     before = _require_ready(session)
     shown = {q.id: q for q in before.questions}
 

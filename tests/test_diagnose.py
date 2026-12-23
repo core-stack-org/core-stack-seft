@@ -5,7 +5,7 @@ from typing import Any, get_args
 
 import pytest
 from fastapi.testclient import TestClient
-from test_api import ENTITY, HEADERS, PATTERN, VILLAGE, WATERBODY, FakeSeft, create
+from test_api import ENTITY, HEADERS, PATTERN, VILLAGE, WATERBODY, FakeAuth, FakeSeft, create
 
 from app.config import Settings
 from app.main import create_app
@@ -66,7 +66,8 @@ def claude() -> FakeLlm:
 
 def make_client(**llms: FakeLlm) -> TestClient:
     settings = Settings(_env_file=None, ask_platform_keys=["test-key"])
-    return TestClient(create_app(settings, seft=FakeSeft(), llm=providers(**llms)))  # type: ignore[arg-type]
+    app = create_app(settings, seft=FakeSeft(), llm=providers(**llms), auth=FakeAuth())  # type: ignore[arg-type]
+    return TestClient(app)
 
 
 @pytest.fixture
@@ -281,7 +282,7 @@ def test_out_of_scope_reply_is_written_by_the_server(client: TestClient, gemini:
 
 def stored(client: TestClient, url: str) -> Any:
     """The session as the server keeps it, with what responses leave out."""
-    return client.app.state.store._items[url.rsplit("/", 1)[1]]  # type: ignore[attr-defined]
+    return client.app.state.store._items[url.rsplit("/", 1)[1]][1]  # type: ignore[attr-defined]
 
 
 def test_out_of_scope_question_is_not_saved_but_counted(

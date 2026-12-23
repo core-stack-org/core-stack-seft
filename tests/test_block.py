@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from core_seft import Session
 from fastapi.testclient import TestClient
-from test_api import HEADERS, FakeSeft, create, poll
+from test_api import HEADERS, FakeAuth, FakeSeft, create, poll
 
 from app.config import Settings
 from app.main import create_app
@@ -27,7 +27,7 @@ def fake() -> FakeSeft:
 @pytest.fixture
 def client(fake: FakeSeft) -> Iterator[TestClient]:
     settings = Settings(_env_file=None, ask_platform_keys=["test-key"])
-    with TestClient(create_app(settings, seft=fake)) as test_client:  # type: ignore[arg-type]
+    with TestClient(create_app(settings, seft=fake, auth=FakeAuth())) as test_client:  # type: ignore[arg-type]
         yield test_client
 
 

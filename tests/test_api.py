@@ -7,11 +7,12 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.errors import AppError
 from app.config import Settings
 from app.main import create_app
 from app.services.seft_service import NotDownloaded
 
-HEADERS = {"X-API-Key": "test-key", "X-User-Id": "user-1"}
+HEADERS = {"X-API-Key": "test-key", "X-User-Id": "user-1", "Authorization": "Bearer 165"}
 ENTITY = {"state": "Jharkhand", "district": "Godda", "block": "Basantrai", "mws_id": "12_313813"}
 WATERBODY = ENTITY | {"kind": "waterbody", "mws_id": None, "waterbody_id": "4328051"}
 VILLAGE = {
@@ -317,6 +318,18 @@ def block_patterns_result() -> dict[str, Any]:
 DROUGHT = {"id": "drought.kharif_drought", "label": "Kharif drought", "n_mws": 1}
 
 
+class FakeAuth:
+    """A token is the user's own id; "expired" is refused."""
+
+    async def user_id(self, token: str) -> str:
+        if token == "expired":
+            raise AppError("invalid_token", 401, "expired")
+        return token
+
+    async def close(self) -> None:
+        pass
+
+
 class FakeSeft:
     """ "Elsewhere" is downloaded once fetched; "Broken" fails to download while in `broken`."""
 
@@ -362,7 +375,7 @@ def fake() -> FakeSeft:
 @pytest.fixture
 def client(fake: FakeSeft) -> Iterator[TestClient]:
     settings = Settings(_env_file=None, ask_platform_keys=["test-key"])
-    with TestClient(create_app(settings, seft=fake)) as test_client:  # type: ignore[arg-type]
+    with TestClient(create_app(settings, seft=fake, auth=FakeAuth())) as test_client:  # type: ignore[arg-type]
         yield test_client
 
 

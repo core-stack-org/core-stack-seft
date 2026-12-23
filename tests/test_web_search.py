@@ -160,14 +160,16 @@ def test_daily_limit(gemini: FakeLlm) -> None:
         first = ask(client, url).json()["reply"]
         second = ask(client, url).json()["reply"]
         other_user = client.post(
-            f"{url}/diagnose", json={"question": "Q"}, headers=HEADERS | {"X-User-Id": "other"}
+            f"{url}/diagnose",
+            json={"question": "Q"},
+            headers=HEADERS | {"Authorization": "Bearer 7"},
         )
 
     assert first["search"] == {"used": True, "limit_reached": False, "remaining_today": 0}
     assert second["search"] == {"used": False, "limit_reached": True, "remaining_today": 0}
     assert gemini.search == [True, False]  # no search tool once the limit is reached
     assert NO_SEARCH_LEFT in gemini.calls[1][1][-1][1].split("</question>")[1]
-    assert other_user.status_code == 404  # sessions belong to one user; counts are per user too
+    assert other_user.status_code == 403  # sessions belong to one user; counts are per user too
 
 
 def test_questions_without_a_search_are_not_counted(client: TestClient) -> None:

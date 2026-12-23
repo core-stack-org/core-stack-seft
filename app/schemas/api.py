@@ -1,5 +1,6 @@
 """Request and response models for the API."""
 
+from datetime import datetime
 from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
@@ -521,6 +522,24 @@ class SessionView(BaseModel):
     answers: dict[str, str]
     turns: list[Turn]
     error: str | None = None  # why the download failed; set only when status is "failed"
+
+
+# --- Saved chats (GET /sessions) ---
+
+
+class ChatSummary(BaseModel):
+    session_id: str
+    platform: Platform
+    entity: Entity
+    first_question: str
+    n_questions: int
+    created_at: datetime
+    updated_at: datetime  # the last answer
+
+
+class ChatList(BaseModel):
+    chats: list[ChatSummary]  # last used first
+    has_more: bool
 
 
 # --- Pattern catalogue (/patterns) ---

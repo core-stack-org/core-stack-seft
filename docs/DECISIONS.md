@@ -95,19 +95,42 @@ SEFT never clears what it keeps: downloads stay on disk forever and each process
 
 Sessions stay in server memory until the `/diagnose` question loop is finished, then move to Postgres. Whether Redis is used at all is not confirmed. *Updated by "Login and saved sessions" below.*
 
-### Login and saved sessions (2026-12-21) — Approved, being planned
+### Login for `/diagnose` (2026-12-22) — Built, not committed
+
+- The token comes in `Authorization: Bearer <JWT>` and is checked on every question with CoRE Stack's `GET /api/v1/auth/verify/`, which also returns the user. No cache: the check took about 16 ms on the development machine.
+- Settings: `CORE_STACK_AUTH_URL` (address only) and `CORE_STACK_PLATFORM_KEY`, both in `.env`. Without them, or when CoRE Stack doesn't answer, questions are refused (`503`), never let through.
+- The first question ties the session to the user id CoRE Stack returned; the app never sends that id. Only the id is kept, not the name or username (a phone number).
+- Another user's token on a tied session is refused (`403 not_session_owner`) and nothing is deleted: neither this session nor any saved one. Deleting would let any logged-in user who learns a session id wipe that chat. (2026-12-22)
+- The daily search limit counts per CoRE Stack user id, not per `X-User-Id`.
+- It applies to every app, Commons Connect included.
+
+### Saved chats (2026-12-23) — Built, not committed
+
+- One table, `ask_sessions`, in the CoRE Stack backend's Postgres (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` in `.env`). Created on first use. Columns: `session_id`, `user_id`, `platform`, `created_at`, `updated_at`, `data`.
+- `data` holds the place, language, options, follow-up answers and the whole chat. SEFT's analysis (about 200 KB) and the place's data are not saved; they are worked out again when the chat is opened, so they can differ after a data or SEFT update.
+- Saved from the first answered question on. If the database is down, the user still gets the answer, and the next save writes the whole chat.
+- `GET /v1/sessions?platform=…` lists the logged-in user's chats of **one app**: KYL chats in KYL, Commons Connect chats in CC. **Later:** starting a chat in one app and continuing it in the other. Only the list separates them; a session already opens by its id from either app.
+- Sessions leave memory after 24 hours without use (`SESSION_TTL_S`).
+- Chats are kept without a time limit, and users can't delete them yet.
+- **To do on EC2 after the local tests:** let the container reach Postgres (`listen_addresses`, `pg_hba.conf`), and set the database and login settings in the server's `.env`.
+
+### Login and saved sessions (2026-12-21) — Approved; built (above)
 
 - KYL gets a login. Only logged-in users can chat (`/diagnose`).
 - `/diagnose` takes the user's JWT. Before answering, the server checks the token with a CoRE Stack API endpoint and fetches the user's details.
-- On a session's first `/diagnose`, the CoRE Stack user id is tied to the session. On every later `/diagnose`, the server fetches the user details again and compares the user id. If it doesn't match, the session is ended.
+- On a session's first `/diagnose`, the CoRE Stack user id is tied to the session. On every later `/diagnose`, the server fetches the user details again and compares the user id. If it doesn't match, the session is ended. **Replaced (2026-12-22):** the call is refused and the session kept.
 - Postgres, two tables: a user-details table (`session_id` primary key, `user_id`) and a session table (`session_id`, `data`: the session JSON with the questions and answers), so a logged-in user can go back to an earlier session.
+- **Replaced (2026-12-23):** one table instead of two, `sessions` (`session_id` primary key, `user_id` indexed, `created_at`, `updated_at`, `data`), because each session has exactly one user. A `users` table can come later if we store something per user; nothing is planned.
+- Where (2026-12-23): in the CoRE Stack backend's existing Postgres database, which runs on the same EC2 instance as our container; no Postgres container of our own. Its login details go in `.env` only.
 - Only logged-in users' sessions go to the database. Other sessions stay in memory and expire after a time limit.
 - Creating a session (`POST /v1/sessions`) stays open, with no login: users log in only when they want to chat. (2026-12-21)
-- **Open:** whether reading a session that a logged-in user has chatted in (`GET /v1/sessions/{id}`, which returns the chat) needs that user's token; the CoRE Stack endpoints and their responses, whether a mismatch deletes the session or only refuses the call, what the session row holds, how a user lists earlier sessions, retention, Commons Connect, and the in-memory time limit.
+- Reading a session (`GET /v1/sessions/{id}`) and its follow-ups stay open to anyone with the session id, even when it has a chat; not worth more protection for now. (2026-12-22)
+- Logged-in users get an API that lists their earlier chats, and can continue one where they left off. (2026-12-22)
+- **Open:** how long chats are kept, and deleting them.
 
 ### When a session ends (2026-12-08) — Approved
 
-A session ends after a period of inactivity; there is no call to close it. **Open:** how long, and what counts as activity (`SESSION_TTL_S=86400` is only the default setting).
+A session ends after a period of inactivity; there is no call to close it. **Built (2026-12-23):** after 24 hours without any call on it (`SESSION_TTL_S=86400`) it leaves memory; saved chats can still be opened.
 
 ### One question at a time (2026-12-08) — Approved
 
