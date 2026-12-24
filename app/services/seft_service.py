@@ -378,35 +378,6 @@ def _waterbody_record(entity: dict[str, str]) -> dict[str, Any] | None:
 # SEFT keeps the whole CoRE Stack answer for a block in this file. Since core-seft 0.5 it
 # deletes the per-dataset JSON files after a download, so this is the file to read.
 RESPONSE_FILE = "_response.json.gz"
-# The micro-watershed datasets the field guide (app/prompts/data_mws.md) describes. The
-# response has more; they are left out until the guide covers them.
-MWS_DATASETS = (
-    "aquifer_vector",
-    "change_detection_degradation",
-    "change_detection_tree_cover_decrease",
-    "change_detection_tree_cover_increase",
-    "change_detection_urbanization",
-    "croppingdrought_kharif",
-    "croppingintensity_annual",
-    "forest_fire",
-    "forest_fringes",
-    "hydrological_annual",
-    "hydrological_seasonal",
-    "lulc_vector",
-    "mws_connectivity",
-    "mws_intersect_villages",
-    "ndvi",
-    "nrega_annual",
-    "restoration_vector",
-    "river",
-    "soge_vector",
-    "soil_health",
-    "surfacewaterbodies_annual",
-    "terrain",
-    "tree_in_grassland",
-)
-# Datasets with one row per village
-VILLAGE_DATASETS = ("antyodaya", "facilities_proximity", "livestock", "social_economic_indicator")
 # Repeated id and name fields, dropped from village rows to save tokens
 _VILLAGE_NOISE = {
     "index",
@@ -420,7 +391,10 @@ _VILLAGE_NOISE = {
     "dist_census_id",
     "tehsil_census_id",
     "data_availability_status",
+    "lgd_village_id",
 }
+# Fields that only say which place a row is about
+_ID_FIELDS = {"uid", "mws_id", "area"}
 NOT_DOWNLOADED = "not_downloaded"
 NO_DATA = -9999  # CoRE Stack's "no data" value; sent to the LLM as null
 
@@ -467,13 +441,29 @@ def _row_mws(row: dict[str, Any]) -> str | None:
     return str(uid) if uid is not None else None
 
 
+def _row_village(row: dict[str, Any]) -> str | None:
+    """The id of the village a row is about; None for a row about something else."""
+    village_id = row.get("village_id") or (row.get("metadata") or {}).get("vill_id")
+    if isinstance(village_id, float):  # some datasets hold 371888.0
+        village_id = int(village_id)
+    return str(village_id) if village_id else None
+
+
+def _says_something(row: dict[str, Any]) -> bool:
+    """False for a row that names a place and holds nothing but nulls about it."""
+    return any(v is not None for k, v in row.items() if k not in _ID_FIELDS)
+
+
 def mws_rows(datasets: Datasets | None, uid: str) -> dict[str, Any] | str:
-    """Each guided micro-watershed dataset's rows for one MWS, by dataset name."""
+    """Every dataset's rows for one MWS, by dataset name. All datasets are sent, also ones
+    added to CoRE Stack later; the field guide (app/prompts/data_mws.md) explains them."""
     if datasets is None:
         return NOT_DOWNLOADED
     out: dict[str, Any] = {}
-    for name in MWS_DATASETS:
-        mine = [r for r in datasets.get(name) or [] if _row_mws(r) == uid]
+    for name, rows in datasets.items():
+        mine = [
+            r for r in rows if _row_mws(r) == uid and _row_village(r) is None and _says_something(r)
+        ]
         if mine:
             out[name] = mine[0] if len(mine) == 1 else mine
     return out
@@ -493,9 +483,9 @@ def village_rows(datasets: Datasets | None, village_ids: list[str]) -> dict[str,
     """village_id -> {dataset name -> that village's row}."""
     wanted = set(village_ids)
     out: dict[str, dict[str, Any]] = {}
-    for name in VILLAGE_DATASETS:
-        for row in (datasets or {}).get(name) or []:
-            village_id = str(row.get("village_id"))
+    for name, rows in (datasets or {}).items():
+        for row in rows:
+            village_id = _row_village(row)
             if village_id in wanted:
                 clean = {k: v for k, v in row.items() if k not in _VILLAGE_NOISE}
                 out.setdefault(village_id, {})[name] = clean

@@ -5,10 +5,11 @@
 - Village rows are NOT micro-watershed rows: a village usually overlaps several micro-watersheds and a
   micro-watershed usually covers parts of several villages. Everything biophysical (hydrology, land
   cover, drought, groundwater, terrain, soil) lives on the micro-watershed and is described in the
-  micro-watershed field guide; the four datasets below are what exists for the village itself.
-- Four datasets make up a village's record, each a block under its own name:
+  micro-watershed field guide; the datasets below are what exists for the village itself.
+- These datasets make up a village's record, each a block under its own name:
   `social_economic_indicator` (census), `livestock` (livestock census), `facilities_proximity`
-  (distance to services) and `antyodaya` (Mission Antyodaya panchayat survey).
+  (distance to services), `antyodaya` (Mission Antyodaya panchayat survey), `village_gp` (its gram
+  panchayat) and `nrega_assets_village` (MGNREGA works).
 - Where a village had no match in a source table, that dataset's block is absent or its counts are 0.
   A block of zeros across a whole dataset means the village was not matched, not that the village has
   nothing; do not report it as a real zero.
@@ -126,6 +127,17 @@ Panchayat institutions and MGNREGA budget:
   multiples of 5 or 10. Figures in the hundreds of thousands for the labour budget are rupees. Treat
   the whole dataset as directional, not measured, and prefer the census and the sensed
   micro-watershed data wherever they overlap.
+
+## village_gp
+- gp_name: the gram panchayat the village belongs to. "Unknown" = not matched; do not guess it. Use
+  the name in proposals and letters. gp_id is internal.
+
+## nrega_assets_village (MGNREGA works in this village)
+- Number of works per year in each category, for the years in `time`: community_assets,
+  irrigation_on_farms, land_restoration, off-farm_livelihood_assets, other_farm_works, plantations,
+  soil_and_water_conservation.
+- These are the village's own works; use them for a village, not the micro-watershed's count. Only
+  works that could be matched to the village are counted, so the real number can be higher.
 
 ## Reading a village against its micro-watersheds
 - A village's land and water condition comes from the micro-watersheds it overlaps, each with its own

@@ -31,7 +31,15 @@ def raw_root(tmp_path: Path) -> Path:
             "terrain": [{"uid": "12_1", "terrain_description": "Plain", "x": -9999}],
             "nrega_annual": [{"metadata": {"mws_id": "12_1"}, "annual": {"x": [1]}}],
             "mws_intersect_villages": [{"mws_uid": "12_1", "village_ids": "[101, 102]"}],
-            "canopy_height": [{"uid": "12_1", "height": 9}],  # not in the field guide
+            "canopy_height": [{"uid": "12_1", "height": 9}],
+            "added_later": [{"uid": "12_1", "value": 5}],  # no code or guide knows it
+            "factory_csr": [{"uid": "12_1", "company_name": None}],  # says nothing
+            "canal": [{"uid": "12_1", "canal_name": "L"}, {"uid": "12_1", "canal_name": "R"}],
+            "village_gp": [{"village_id": 101.0, "gp_name": "Haroraidih"}],
+            "nrega_assets_village": [
+                {"metadata": {"vill_id": 101}, "annual": {"plantations": [3]}},
+                {"metadata": {"vill_id": 0}, "annual": {"plantations": [7]}},  # not matched
+            ],
             "livestock": [
                 {"village_id": 101, "village_name": "A", "tehsil_name": "Basantrai", "cattle": 4},
                 {"village_id": 999, "village_name": "Far away", "cattle": 9},
@@ -54,17 +62,28 @@ def place(kind: str, uid: str) -> dict[str, str]:
 def test_mws_data_has_its_rows_and_its_villages(raw_root: Path) -> None:
     data = entity_data(raw_root, place("mws", "12_1"), {})
 
-    # Only datasets the field guide covers
+    # Every dataset with something to say about it, whether or not the code knows the name
     assert set(data["mws"]) == {
         "hydrological_annual",
         "terrain",
         "nrega_annual",
         "mws_intersect_villages",
+        "canopy_height",
+        "added_later",
+        "canal",
     }
+    assert [c["canal_name"] for c in data["mws"]["canal"]] == ["L", "R"]
     assert data["mws"]["hydrological_annual"]["annual"]["delta_g"] == [-192.1]
     assert data["mws"]["terrain"]["x"] is None  # -9999 means no data
     assert data["villages"] == {
-        "101": {"livestock": {"village_id": 101, "village_name": "A", "cattle": 4}}
+        "101": {
+            "livestock": {"village_id": 101, "village_name": "A", "cattle": 4},
+            "village_gp": {"village_id": 101.0, "gp_name": "Haroraidih"},
+            "nrega_assets_village": {
+                "metadata": {"vill_id": 101},
+                "annual": {"plantations": [3]},
+            },
+        }
     }
 
 

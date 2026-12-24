@@ -10,6 +10,8 @@
 - Sentinel -9999 means "no data". Never treat it as a real value.
 - Land-cover transition keys are named `<from>_to_<to>_area` (ha). `x_to_x` (e.g. farm_to_farm) is
   area that did NOT change.
+- A dataset that is absent has no record for this place. If one is present but not described here,
+  read it by its names and units, and leave it out if its meaning is not clear.
 
 ## aquifer_vector (underlying rock/aquifer type)
 - aquifer_class: dominant aquifer/rock type of the MWS (e.g. Alluvium = high-yield porous sediment).
@@ -57,7 +59,8 @@ metadata.uid: MWS id.
 - single_cropped_area: cropped once a year (ha).
 - single_kharif_cropped_area / single_non_kharif_cropped_area: the single-crop area split by season (ha).
 - doubly_cropped_area / triply_cropped_area: cropped two or three seasons a year (ha).
-metadata.area: MWS area (ha). metadata.sum_area: total cropped area counted (ha).
+metadata.area: MWS area (ha). metadata.sum_area: all land cropped in at least one of the years (ha).
+The apps divide by sum_area for the share of land under single, double or triple cropping.
 
 ## forest_fire
 - fire_count_per_year: detected fires per year. fire_frp_max_in_mw / fire_frp_mean_in_mw: max and mean
@@ -152,3 +155,72 @@ metadata.total_swb_area: total surface waterbody area in the MWS (ha).
 - tree_in_tree_in_shrub_to_<class>_area: trees-in-shrubland area that changed to barren, built, crops,
   water (kharif / kharif+rabi / all-season), shrubs, or trees.
 - tree_loss_in_tree_in_shrub_area: tree loss within that class.
+
+## change_detection_cropintensity (land that moved between cropping levels, ha)
+- `<from>_to_<to>_area`: e.g. double_to_triple_area went from two crops a year to three.
+- total_change_crop_intensity_area: all land that changed level, up or down. It is not a loss.
+- The years compared are not given; for a certain year use croppingintensity_annual.
+
+## change_detection_shrubchange (shrub land converted, ha)
+- shrub_to_<class>_area: shrub land that became that class. shrub_to_shrub_area: unchanged.
+- total_change_area: all shrub land converted.
+
+## drought_causality (why kharif weeks were classed as drought; ends earlier than the drought data)
+- mild_ / severe_moderate_drought_causality: for each year, `keys` lists the combinations of reasons
+  found. null or empty = none.
+- SPI: rainfall below normal. Scanty rain: very little rain that week. VCI: how green the crops are.
+  MAI: how much soil moisture crops had. "Area sown normal": sowing was not reduced.
+- Use it only for the reasons. `values` do not match the drought weeks, so never quote them: the
+  weeks come from croppingdrought_kharif.
+
+## soil_type (dominant soil, from a coarse national map)
+- topsoil_texture / subsoil_texture, soil_drainage_classes (how fast water drains), topsoil_ph /
+  subsoil_ph, topsoil_organic_carbon / subsoil_organic_carbon (%).
+- available_water_capacity_in_mm_per_m: water the soil can hold for crops, mm per metre of depth.
+- bulk_density and exchange_capacity: how compact the soil is, and how well it holds nutrients.
+- For nutrients and organic carbon prefer soil_health. A site still needs its own soil check.
+
+## stream_order and drainage_density (stream network)
+- stream_order.order / value: % share of each stream order; 1 = the smallest streams.
+- drainage_density_std: km of stream per sq km. stream_order_length: total stream length (km).
+  drainage_density_weighted: an internal score; do not quote it.
+- These are for the whole micro-watershed, never for one site.
+
+## dem
+- min_elevation / mean_elevation / max_elevation: height above sea level (m).
+
+## terrain_lulc_plain / terrain_lulc_slope (land use on plains / on slopes)
+- cluster_name: the typical land use there. The `*_area` fields here are percentages, not hectares;
+  they need not add up to 100.
+
+## canal
+- canal_name and project_name of each canal that crosses the micro-watershed. It does not say
+  whether water reaches the fields.
+
+## mws_intersect_swb
+- One row per mapped waterbody in the micro-watershed; waterbodies_name is often missing. Use it for
+  their number and names. Do not quote swb_uid or coordinates.
+
+## canopy_cover_density / canopy_height (tree cover per year, ha)
+- low_density_area / high_density_area: tree cover by how dense it is.
+- short_trees_area / medium_trees_area / tall_trees_area: tree cover by height.
+- missing_data_area: not measured.
+
+## overall_tree_change (tree cover, start to end of the record)
+- tree_cover_increase_area / tree_cover_decrease_area: tree cover gained / lost (ha).
+- improvement_area / degradation_area / partially_degraded_area / no_change_area: condition of the
+  tree cover that stayed (ha). improvement / degradation: the same as %.
+- Its method differs from the change_detection_tree_cover datasets, so the figures differ. Quote one
+  of them, not both.
+
+## mining / factory_csr / lcw_conflict (mines, factories, land conflicts that touch the place)
+- mining: 0 = none recorded; otherwise proposal and sector. "unknown" = no details. factory_csr:
+  company_name and kind of site. lcw_conflict: title_of_conflict, from Land Conflict Watch.
+- The lists are incomplete, so absent does not prove there is none. State only what the record says,
+  never blame a company for a stress here, and never name a person or give an address or link.
+
+## mws
+- Codes of the river basin, sub-basin and watershed. Not useful to a reader.
+
+## agroecological / green_credit / solar_power / wind_power (only in some places)
+- Agroecological zone; green credit plantation sites; solar and wind power sites.

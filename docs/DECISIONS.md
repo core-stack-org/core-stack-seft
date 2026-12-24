@@ -52,6 +52,20 @@ A test question hid a Fibonacci script inside a proposal request. The model left
 - Known gaps: code described in words (for example "in cell A3 add the two cells above"), and pseudo-code in plain sentences.
 - **Layers 2–4 — Open**, to think about later.
 
+### Commons Connect screen prompts (2026-12-23) — Agriculture built, not committed; groundwater and surface waterbodies open
+
+- One prompt per screen, in `app/prompts/screens/cc/`, written one at a time. The agriculture prompt covers both steps of the screen: understanding the place, and planning.
+- The AI does not see the map, the pin, the Site Analysis values or the CLART class at a point. It asks for them, and uses them when the question gives them.
+- The farm pond site guidance and the CLART colours come from the Commons Connect app's own text and legend.
+- Shares of single, double and triple cropping are of all land ever cropped (`sum_area`), the same as the app's chart.
+- **Proposed:** the app sends the Site Analysis values, the CLART class and the selected year with the question.
+
+### All CoRE Stack data goes to the AI (2026-12-23) — Built, not committed
+
+- `/diagnose` sends every dataset in the block's downloaded file, not a fixed list, so answers rest on more data. Datasets CoRE Stack adds later are included too, and need a section in the field guides.
+- Only rows that hold nothing but nulls are left out.
+- The CoRE Stack MCP is not used: it reads the same data, and a call per question adds time. **Proposed:** read CLART and the Site Analysis values at the pin from GeoServer.
+
 ### Out-of-scope questions — Built
 
 They are not saved as turns, so they never reach the context of later questions; the server only counts them per session and logs them. The reply is the server's own text, not the model's, so nothing a crafted question gets out of the model is shown.
@@ -113,6 +127,12 @@ Sessions stay in server memory until the `/diagnose` question loop is finished, 
 - Sessions leave memory after 24 hours without use (`SESSION_TTL_S`).
 - Chats are kept without a time limit, and users can't delete them yet.
 - **To do on EC2 after the local tests:** let the container reach Postgres (`listen_addresses`, `pg_hba.conf`), and set the database and login settings in the server's `.env`.
+
+### A model per user (2026-12-24) — Approved, being planned
+
+- A table maps each CoRE Stack user to an LLM model. A user without a row gets one on demand, with `claude-haiku-5-5`. To give someone a better model, change their row in the database.
+- **Proposed:** table `ask_users` (`user_id` primary key, `model`, `created_at`, `updated_at`), read on every question so a change needs no restart. Only models on an allowed list are used; anything else, or a database that is down, means the default model.
+- **Open:** whether the table overrides the `provider` sent with `/diagnose` (recommended: yes), and which models are allowed.
 
 ### Login and saved sessions (2026-12-21) — Approved; built (above)
 
