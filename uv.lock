@@ -80,7 +80,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.17.0" },
-    { name = "core-seft", specifier = "==0.5.8" },
+    { name = "core-seft", specifier = "==0.5.10" },
     { name = "fastapi", specifier = "==0.165.0" },
     { name = "google-genai", specifier = ">=3.7.0" },
     { name = "httpx2", specifier = ">=2.16.2" },
@@ -236,7 +236,7 @@ wheels = [
 
 [[package]]
 name = "core-seft"
-version = "0.5.8"
+version = "0.5.10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
@@ -245,9 +245,9 @@ dependencies = [
     { name = "scipy" },
     { name = "shapely" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e4/68/62dd991ddc57264029e266aa01f9a1b8cc2cc5ae07a562b5fa5854e3dbd6/core_seft-0.5.8.tar.gz", hash = "sha256:df81eb505b21d0e564e978ed7cfceb5e35a230b67dc428340467c07c3ac7d746", size = 701386, upload-time = "2026-12-21T18:13:48.758Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/aa/fa/77058f904fc36ef98eb6da6c0d020e8b8a4b3660f233f83cd15e39a0690a/core_seft-0.5.10.tar.gz", hash = "sha256:35bea29faef3c6f6f956acdeba91d8afc3de52c2dc0f0295a07392f0713810be", size = 738104, upload-time = "2026-12-29T14:25:46.377Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/27/2b/42c862ed393f5d3fbbf5e6ffa51afdb08eb9192d5b71a971b02d33eaf2c3/core_seft-0.5.8-py3-none-any.whl", hash = "sha256:0283a1c352edeb368fd03186ae71202a69b709b7ed1814eee15bde0c31a4f386", size = 660074, upload-time = "2026-12-21T18:13:46.459Z" },
+    { url = "https://files.pythonhosted.org/packages/73/7d/7bf47dacbc1dbaf8da7a626648687846f83d99a0d1f105ab55a4d1d16e6e/core_seft-0.5.10-py3-none-any.whl", hash = "sha256:67eb82f27d82fd5c4cb27662a6e2473d0b78d2079468066edc8859cd08c58c54", size = 694670, upload-time = "2026-12-29T14:25:44.839Z" },
 ]
 
 [[package]]
