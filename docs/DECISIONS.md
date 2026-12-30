@@ -66,6 +66,12 @@ A test question hid a Fibonacci script inside a proposal request. The model left
 - Only rows that hold nothing but nulls are left out.
 - The CoRE Stack MCP is not used: it reads the same data, and a call per question adds time. **Proposed:** read CLART and the Site Analysis values at the pin from GeoServer.
 
+### Only answered questions go to the AI (2026-12-30) — Built, not committed
+
+- A follow-up question is sent to the AI only once the user has answered it. Before, every applicable question was sent, answered or not (about 35 for a typical micro-watershed, 23,000 characters).
+- SEFT 0.5.10 adds `validation`, questions for checking its analysis with the community. They are never sent: our API has no way to answer them. If we add one later, the same rule applies.
+- The app still gets all its follow-up questions; only what the AI sees has changed. Commons Connect questions still go only when `include_commons_connect` is `true`.
+
 ### Out-of-scope questions — Built
 
 They are not saved as turns, so they never reach the context of later questions; the server only counts them per session and logs them. The reply is the server's own text, not the model's, so nothing a crafted question gets out of the model is shown.

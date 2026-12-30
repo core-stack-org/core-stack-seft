@@ -96,16 +96,21 @@ def code_in(text: str) -> list[str]:
 
 
 def build_package(session: SessionData, include_commons_connect: bool) -> dict[str, Any]:
-    """SEFT's raw result with answers applied, minus what the LLM must not use."""
+    """SEFT's raw result with answers applied, minus what the LLM must not use. A question goes
+    in only once it is answered: an open one tells the LLM nothing about the place."""
     result = session.seft_result
     assert result is not None
-    package = {k: v for k, v in result.items() if k != "commons_connect" or include_commons_connect}
+    # validation: SEFT's questions for checking its own result; the API has no way to answer them
+    hidden = {"questions", "must_ask_summary", "validation"}
+    if not include_commons_connect:
+        hidden.add("commons_connect")
+    package = {k: v for k, v in result.items() if k not in hidden}
     package["interventions"] = [
         i for i in result.get("interventions", []) if i.get("fit") != "not suited"
     ]
-    package["questions"] = [
-        q for q in result.get("questions", []) if q.get("applies") or q["id"] in session.answers
-    ]
+    answered = [q for q in result.get("questions", []) if q["id"] in session.answers]
+    if answered:
+        package["questions"] = answered
     package["answers"] = answers_as_text(session)
     return package
 

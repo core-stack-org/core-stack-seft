@@ -5,15 +5,26 @@ from typing import Any, get_args
 
 import pytest
 from fastapi.testclient import TestClient
-from test_api import ENTITY, HEADERS, PATTERN, VILLAGE, WATERBODY, FakeAuth, FakeSeft, create
+from test_api import (
+    ENTITY,
+    HEADERS,
+    PATTERN,
+    VILLAGE,
+    WATERBODY,
+    FakeAuth,
+    FakeSeft,
+    create,
+    seft_result,
+)
 
 from app.config import Settings
 from app.main import create_app
 from app.prompts import ANSWER_PROMPT_VERSION, OUT_OF_SCOPE, SCREENS, screen_prompt
-from app.schemas.api import ChatAnswer, Platform
-from app.services.diagnosis import code_in, wrap_question
+from app.schemas.api import ChatAnswer, Entity, Platform
+from app.services.diagnosis import build_package, code_in, wrap_question
 from app.services.llm_providers import LlmProviders
 from app.services.llm_service import Message, Structured
+from app.sessions.store import SessionData
 
 GOOD = ChatAnswer(
     answer="Wells are pumped faster than they refill.", pattern_ids=[PATTERN], in_scope=True
@@ -150,6 +161,24 @@ def test_seft_output_is_compact_json_in_the_system_prompt(
     assert PATTERN in seft_json
     assert '", "' not in seft_json and '": ' not in seft_json
     assert "{language}" not in system and "English" in system
+
+
+def test_only_answered_questions_are_sent() -> None:
+    entity = Entity(**ENTITY)
+    result = seft_result(0.74) | {"validation": [{"id": "val_q"}], "must_ask_summary": {"must": 1}}
+    session = SessionData(
+        session_id="s", user_id="u", entity=entity, language="en", seft_result=result
+    )
+    unanswered = build_package(session, include_commons_connect=False)
+    session.answers = {"gw_well_depth": "yes"}
+    answered = build_package(session, include_commons_connect=True)
+
+    assert unanswered.keys().isdisjoint(
+        {"questions", "must_ask_summary", "validation", "commons_connect"}
+    )
+    assert PATTERN in {p["id"] for p in unanswered["pathways"]}
+    assert [q["id"] for q in answered["questions"]] == ["gw_well_depth"]
+    assert "commons_connect" in answered and "validation" not in answered
 
 
 def test_provider_flag_picks_the_model(
