@@ -52,12 +52,16 @@ A test question hid a Fibonacci script inside a proposal request. The model left
 - Known gaps: code described in words (for example "in cell A3 add the two cells above"), and pseudo-code in plain sentences.
 - **Layers 2–4 — Open**, to think about later.
 
-### Commons Connect screen prompts (2026-12-23) — Agriculture built, not committed; groundwater and surface waterbodies open
+### Commons Connect screen prompts (2026-12-23) — Agriculture built; groundwater and surface waterbodies built, not committed (2026-12-30)
 
 - One prompt per screen, in `app/prompts/screens/cc/`, written one at a time. The agriculture prompt covers both steps of the screen: understanding the place, and planning.
 - The AI does not see the map, the pin, the Site Analysis values or the CLART class at a point. It asks for them, and uses them when the question gives them.
 - The farm pond site guidance and the CLART colours come from the Commons Connect app's own text and legend.
 - Shares of single, double and triple cropping are of all land ever cropped (`sum_area`), the same as the app's chart.
+- The groundwater prompt covers the water balance map and its colours, "Water Balance Analysis", then repairs (CLART or terrain map, drainage lines, NREGA works) and a new recharge structure (stream order and natural depression maps with their colours, Site Analysis).
+- The surface waterbodies prompt covers the "% area with water" graph (kharif, kharif-rabi, kharif-rabi-zaid), its years, the waterbody's size (the app shows acres, our data is in hectares) and proposing maintenance. The app should ask from a waterbody session; a micro-watershed session has only totals.
+- **Open:** the groundwater screen's graphs are by fortnight, but the AI has only yearly and seasonal values, and says so when asked.
+- **Open:** a downloaded block is never refreshed, so the AI's figures can be older than the app's. Masalia, downloaded on 2026-12-08, stops at 2024-25, while the app shows 2025-26 and corrected runoff for earlier years.
 - **Proposed:** the app sends the Site Analysis values, the CLART class and the selected year with the question.
 
 ### All CoRE Stack data goes to the AI (2026-12-23) — Built, not committed
